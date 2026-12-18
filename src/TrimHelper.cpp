@@ -2,12 +2,15 @@
 
 #include "Log.h"
 #include "braw/BrawClip.h"
+#include "prores/ProResClip.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFileInfo>
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -61,15 +64,34 @@ void TrimHelperChild::run(const QStringList &args)
 
     const QString source = args[0];
     const QString destination = args[1];
-    if (QFileInfo(source).suffix().compare(QLatin1String("braw"), Qt::CaseInsensitive) != 0) {
-        send(QStringLiteral("err only Blackmagic RAW clips can be trimmed in this build"));
-        quitNow(1);
+    if (Clip::formatOf(source) == ClipFormat::ProRes) {
+        int last = -1;
+        QString error, note;
+        QElapsedTimer timer;
+        timer.start();
+        const bool ok = ProResClip::trim(source, destination, start, count, [&last](double fraction) {
+            const int step = int(fraction * 1000);
+            if (step != last) {
+                last = step;
+                send(QStringLiteral("f %1").arg(fraction, 0, 'f', 4));
+            }
+        }, &error, &note);
+        if (!note.isEmpty())
+            send(QStringLiteral("log ") + note);
+        if (ok) {
+            const double seconds = std::max(0.001, timer.elapsed() / 1000.0);
+            const double mb = QFileInfo(destination).size() / 1048576.0;
+            send(QStringLiteral("log ProRes copy: %1 MB in %2 s (%3 MB/s)")
+                     .arg(mb, 0, 'f', 0).arg(seconds, 0, 'f', 1).arg(mb / seconds, 0, 'f', 0));
+        }
+        send(ok ? QStringLiteral("done") : QStringLiteral("err ") + error);
+        quitNow(ok ? 0 : 1);
     }
 
     BrawClip::setLogHandler([](const QString &m) { send(QStringLiteral("log ") + m); });
 
     QString error;
-    std::shared_ptr<BrawClip> clip = BrawClip::open(source, &error);
+    std::shared_ptr<BrawClip> clip = BrawClip::openBraw(source, &error);
     if (!clip) {
         send(QStringLiteral("err ") + error);
         quitNow(1);

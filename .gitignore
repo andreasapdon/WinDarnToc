@@ -1,4 +1,6 @@
 build/
+build-release/
+dist/
 .qtcreator/
 CMakeLists.txt.user
 .vs/

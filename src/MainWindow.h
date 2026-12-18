@@ -1,24 +1,31 @@
 #pragma once
 
-#include "braw/BrawClip.h"
+#include "Queue.h"
+#include "Clip.h"
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QMainWindow>
 #include <QStyle>
 #include <QTimer>
 
 #include <atomic>
+#include <functional>
 #include <cmath>
 #include <memory>
 
 class AudioPlayer;
+struct ExportJob;
+class ExportProgressDialog;
 class Exporter;
+class QAction;
+class QDockWidget;
+class QueuePanel;
 class PreviewWidget;
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QProgressDialog;
 class QPushButton;
 class QToolButton;
 class TimelineWidget;
@@ -31,7 +38,8 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    void openClip(const QString &path);
+    /// `then` runs once the clip is open, unless another open replaced this one.
+    void openClip(const QString &path, std::function<void()> then = {});
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -44,7 +52,7 @@ private:
     void buildUi();
     QToolButton *makeTransportButton(QStyle::StandardPixmap icon, const QString &tip);
     void presentOpenDialog();
-    void install(std::shared_ptr<BrawClip> clip);
+    void install(std::shared_ptr<Clip> clip);
     void updateControls();
     void updateLabels();
 
@@ -80,12 +88,40 @@ private:
     void generateWaveform();
 
     QString timecode(int frame);
+
+    // Typed positions: "405", a timecode like "06:40:18:05", or "+5" / "-10" from the playhead.
+    enum class EntryTarget { Playhead, InPoint, OutPoint };
+    void openEntry(EntryTarget target);
+    bool applyEntry(const QString &text, EntryTarget target);
+    int frameFromText(const QString &text, bool *ok);
+    void flashError(const QString &message);
+
+    // File date in the future
+    void offerFileDateFix(const QString &path);
+    QSet<QString> m_fileDateAsked;
     void showClipInfo();
 
     void presentExportDialog();
+    void startExport(const QList<ExportJob> &jobs);
+
+    // Queue
+    void buildMenus();
+    void buildQueueDock();
+    void placeQueueDock(bool left);
+    void addCurrentRangeToQueue();
+    void removeQueueItem(const QUuid &id);
+    void renameQueueItem(const QUuid &id);
+    void loadQueueItem(const QUuid &id);
+    void clearQueue();
+    void clearExportedFromQueue();
+    void exportQueue();
+    void runQueueExport(const QList<QueueItem> &items, const QString &folder);
+    void queueChanged();
+    int pendingQueueCount() const;
+    QString defaultLabel(int in, int out) const;
     void onExportFinished(const QString &summary, const QStringList &failures, const QStringList &saved);
 
-    std::shared_ptr<BrawClip> m_clip;
+    std::shared_ptr<Clip> m_clip;
     std::unique_ptr<AudioPlayer> m_audio;
     int m_openGeneration = 0;
     QString m_openingName;
@@ -118,14 +154,21 @@ private:
     QTimer m_slowTimer;
 
     Exporter *m_exporter = nullptr;
-    QProgressDialog *m_exportProgress = nullptr;
+    ExportProgressDialog *m_exportDialog = nullptr;
+
+    QList<QueueItem> m_queue;
+    QueuePanel *m_queuePanel = nullptr;
+    QDockWidget *m_queueDock = nullptr;
+    QAction *m_queueLeftAction = nullptr;
+    QPushButton *m_addQueueButton = nullptr;
+    QPushButton *m_queueButton = nullptr;
 
     // Widgets
     PreviewWidget *m_preview = nullptr;
     TimelineWidget *m_timeline = nullptr;
-    QLabel *m_positionLabel = nullptr;
-    QLabel *m_inLabel = nullptr;
-    QLabel *m_outLabel = nullptr;
+    QPushButton *m_positionLabel = nullptr;
+    QPushButton *m_inLabel = nullptr;
+    QPushButton *m_outLabel = nullptr;
     QLabel *m_durationLabel = nullptr;
     QLabel *m_clipLabel = nullptr;
     QCheckBox *m_rec709Box = nullptr;

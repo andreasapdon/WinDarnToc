@@ -1,14 +1,14 @@
 #include "Waveform.h"
 
 #include "Log.h"
-#include "braw/BrawClip.h"
+#include "Clip.h"
 
 #include <QElapsedTimer>
 
 #include <algorithm>
 #include <cmath>
 
-void Waveform::scan(const std::shared_ptr<BrawClip> &clip, int bins, const std::shared_ptr<std::atomic<bool>> &cancelled,
+void Waveform::scan(const std::shared_ptr<Clip> &clip, int bins, const std::shared_ptr<std::atomic<bool>> &cancelled,
                     const std::function<void(const QVector<float> &)> &update)
 {
     QElapsedTimer started;

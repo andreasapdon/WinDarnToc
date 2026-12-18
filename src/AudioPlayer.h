@@ -10,7 +10,7 @@
 
 #include <memory>
 
-class BrawClip;
+class Clip;
 class QAudioDevice;
 class QAudioSink;
 
@@ -19,7 +19,7 @@ class AudioPlayer : public QObject
     Q_OBJECT
 public:
     /// Null if the clip has no audio or there's no output device. Create on the GUI thread.
-    static std::unique_ptr<AudioPlayer> create(std::shared_ptr<BrawClip> clip);
+    static std::unique_ptr<AudioPlayer> create(std::shared_ptr<Clip> clip);
     ~AudioPlayer() override;
 
     /// Plays the sound of video frames `fromFrame` through `toFrame` (inclusive) at `rate` × normal speed.
@@ -31,9 +31,9 @@ public:
     class Generator;
 
 private:
-    AudioPlayer(std::shared_ptr<BrawClip> clip, const QAudioFormat &format, const QAudioDevice &device);
+    AudioPlayer(std::shared_ptr<Clip> clip, const QAudioFormat &format, const QAudioDevice &device);
 
-    std::shared_ptr<BrawClip> m_clip;
+    std::shared_ptr<Clip> m_clip;
     QAudioFormat m_format;
     QAudioSink *m_sink = nullptr;
     Generator *m_generator = nullptr;

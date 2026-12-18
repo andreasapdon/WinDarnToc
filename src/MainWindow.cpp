@@ -1,12 +1,21 @@
 #include "MainWindow.h"
 
 #include "AudioPlayer.h"
+#include "Diagnostics.h"
+#include "Dialogs.h"
+#include "FileDates.h"
+#include "HelpWindow.h"
+#include "Translation.h"
 #include "Exporter.h"
 #include "Log.h"
 #include "PreviewWidget.h"
+#include "QueuePanel.h"
 #include "TimelineWidget.h"
 #include "Waveform.h"
+#include "braw/BrawClip.h"
 
+#include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -14,6 +23,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -21,21 +31,25 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
 #include <QProcess>
-#include <QProgressDialog>
+#include <QRegularExpression>
 #include <QPushButton>
-#include <QShortcut>
+#include <QSettings>
 #include <QStatusBar>
 #include <QThreadPool>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <future>
 
 namespace {
@@ -64,16 +78,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
     m_exporter = new Exporter(this);
     connect(m_exporter, &Exporter::runFinished, this, &MainWindow::onExportFinished);
-    connect(m_exporter, &Exporter::progressChanged, this, [this] {
-        if (!m_exportProgress)
-            return;
-        m_exportProgress->setLabelText(QStringLiteral("%1\n%2").arg(
-            m_exporter->jobTotal() > 1 ? tr("Exporting %1 (%2 of %3)").arg(m_exporter->currentName())
-                                             .arg(m_exporter->jobIndex()).arg(m_exporter->jobTotal())
-                                       : tr("Exporting %1").arg(m_exporter->currentName()),
-            m_exporter->isCancelling() ? tr("Cancelling…") : m_exporter->statusLine()));
-        m_exportProgress->setValue(int(m_exporter->progress() * 1000));
+    connect(m_exporter, &Exporter::jobSucceeded, this, [this](const ExportJob &job, const QString &) {
+        for (QueueItem &item : m_queue)
+            if (!job.queueItemId.isNull() && item.id == job.queueItemId)
+                item.exported = true;
+        queueChanged();
     });
+    m_queue = QueueStore::load();
 
     m_playTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_playTimer, &QTimer::timeout, this, &MainWindow::playTick);
@@ -85,10 +96,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     });
 
     buildUi();
+    buildQueueDock();
+    buildMenus();
     setAcceptDrops(true);
     setFocusPolicy(Qt::StrongFocus);
     updateControls();
     resize(1100, 780);
+    QSettings settings;
+    restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
+    queueChanged();
     QTimer::singleShot(0, this, [this] { setFocus(); });
 }
 
@@ -122,19 +138,27 @@ void MainWindow::buildUi()
     // Top bar
     auto *top = new QHBoxLayout();
     auto *openButton = new QPushButton(tr("Open…"), central);
-    openButton->setToolTip(tr("Open a .braw clip (Ctrl+O). You can also drag one onto the window."));
+    openButton->setToolTip(tr("Open a .braw or ProRes .mov clip (Ctrl+O). You can also drag one onto the window."));
     connect(openButton, &QPushButton::clicked, this, &MainWindow::presentOpenDialog);
     m_clipLabel = new QLabel(central);
     m_infoButton = new QPushButton(tr("Clip Info"), central);
     m_infoButton->setToolTip(tr("Show camera, lens and per-frame metadata for this clip (Ctrl+I)"));
     connect(m_infoButton, &QPushButton::clicked, this, &MainWindow::showClipInfo);
+    m_addQueueButton = new QPushButton(tr("Add to Queue"), central);
+    m_addQueueButton->setToolTip(tr("Save the current In–Out range to the export queue (A)"));
+    connect(m_addQueueButton, &QPushButton::clicked, this, &MainWindow::addCurrentRangeToQueue);
+    m_queueButton = new QPushButton(central);
+    m_queueButton->setCheckable(true);
+    m_queueButton->setToolTip(tr("Show or hide the export queue of saved ranges (Ctrl+Shift+E)"));
     top->addWidget(openButton);
     top->addWidget(m_clipLabel, 1);
     top->addWidget(m_infoButton);
+    top->addWidget(m_addQueueButton);
+    top->addWidget(m_queueButton);
     layout->addLayout(top);
 
     m_preview = new PreviewWidget(central);
-    m_preview->setPlaceholder(tr("Open a Blackmagic RAW clip (Ctrl+O), or drop one here."));
+    m_preview->setPlaceholder(tr("Open a Blackmagic RAW or ProRes clip (Ctrl+O), or drop one here."));
     layout->addWidget(m_preview, 1);
 
     m_timeline = new TimelineWidget(central);
@@ -203,15 +227,23 @@ void MainWindow::buildUi()
     auto *readouts = new QHBoxLayout();
     QFont mono(QStringLiteral("Consolas"));
     mono.setStyleHint(QFont::Monospace);
-    m_positionLabel = new QLabel(central);
-    m_inLabel = new QLabel(central);
-    m_outLabel = new QLabel(central);
-    m_durationLabel = new QLabel(central);
-    for (QLabel *l : {m_positionLabel, m_inLabel, m_outLabel, m_durationLabel}) {
-        l->setFont(mono);
-        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        l->setFocusPolicy(Qt::NoFocus);
+    m_positionLabel = new QPushButton(central);
+    m_positionLabel->setToolTip(tr("Click to go to an exact frame or timecode (Ctrl+G)"));
+    m_inLabel = new QPushButton(central);
+    m_inLabel->setToolTip(tr("Click to type an exact In frame or timecode"));
+    m_outLabel = new QPushButton(central);
+    m_outLabel->setToolTip(tr("Click to type an exact Out frame or timecode"));
+    for (QPushButton *b : {m_positionLabel, m_inLabel, m_outLabel}) {
+        b->setFlat(true);
+        b->setFont(mono);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFocusPolicy(Qt::NoFocus);
     }
+    connect(m_positionLabel, &QPushButton::clicked, this, [this] { openEntry(EntryTarget::Playhead); });
+    connect(m_inLabel, &QPushButton::clicked, this, [this] { openEntry(EntryTarget::InPoint); });
+    connect(m_outLabel, &QPushButton::clicked, this, [this] { openEntry(EntryTarget::OutPoint); });
+    m_durationLabel = new QLabel(central);
+    m_durationLabel->setFont(mono);
     readouts->addWidget(m_positionLabel);
     readouts->addStretch(1);
     readouts->addWidget(m_inLabel);
@@ -227,12 +259,6 @@ void MainWindow::buildUi()
 
     setCentralWidget(central);
 
-    auto *openShortcut = new QShortcut(QKeySequence::Open, this);
-    connect(openShortcut, &QShortcut::activated, this, &MainWindow::presentOpenDialog);
-    auto *exportShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+E")), this);
-    connect(exportShortcut, &QShortcut::activated, this, &MainWindow::presentExportDialog);
-    auto *infoShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+I")), this);
-    connect(infoShortcut, &QShortcut::activated, this, &MainWindow::showClipInfo);
 
     const QString sdk = BrawClip::sdkVersion();
     statusBar()->showMessage(sdk.isEmpty() ? tr("Blackmagic RAW SDK not found")
@@ -245,12 +271,12 @@ void MainWindow::buildUi()
 void MainWindow::presentOpenDialog()
 {
     const QString start = m_clip ? QFileInfo(m_clip->path()).absolutePath() : QString();
-    const QString path = QFileDialog::getOpenFileName(this, tr("Open Clip"), start, tr("Blackmagic RAW (*.braw)"));
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open Clip"), start, Clip::openFilter());
     if (!path.isEmpty())
         openClip(path);
 }
 
-void MainWindow::openClip(const QString &path)
+void MainWindow::openClip(const QString &path, std::function<void()> then)
 {
     if (m_exporter->isRunning())
         return;
@@ -262,13 +288,16 @@ void MainWindow::openClip(const QString &path)
     updateControls();
 
     QPointer<MainWindow> self(this);
-    QThreadPool::globalInstance()->start([self, path, generation] {
+    QThreadPool::globalInstance()->start([self, path, generation, then] {
         QElapsedTimer timer;
         timer.start();
+        Log::info(QStringLiteral("Source: %1").arg(Diagnostics::describeFile(path)));
+        Log::setActivity(QStringLiteral("Open clip %1").arg(QFileInfo(path).fileName()));
         QString error;
-        std::shared_ptr<BrawClip> clip = BrawClip::open(path, &error);
+        std::shared_ptr<Clip> clip = Clip::open(path, &error);
+        Log::setActivity(QString());
         const qint64 ms = timer.elapsed();
-        QMetaObject::invokeMethod(qApp, [self, clip, error, generation, ms] {
+        QMetaObject::invokeMethod(qApp, [self, clip, error, generation, ms, then] {
             if (!self || generation != self->m_openGeneration)
                 return;
             self->m_openingName.clear();
@@ -281,11 +310,19 @@ void MainWindow::openClip(const QString &path)
             }
             Log::info(QStringLiteral("Opened %1 in %2 ms").arg(QFileInfo(clip->path()).fileName()).arg(ms));
             self->install(clip);
+            if (then)
+                then();
+            // Let the first frame draw before asking.
+            const QString openedPath = clip->path();
+            QTimer::singleShot(300, self, [self, openedPath] {
+                if (self && self->m_clip && self->m_clip->path() == openedPath)
+                    self->offerFileDateFix(openedPath);
+            });
         }, Qt::QueuedConnection);
     });
 }
 
-void MainWindow::install(std::shared_ptr<BrawClip> clip)
+void MainWindow::install(std::shared_ptr<Clip> clip)
 {
     if (m_backgroundCancel)
         m_backgroundCancel->store(true);
@@ -318,11 +355,14 @@ void MainWindow::install(std::shared_ptr<BrawClip> clip)
         details << tr("sidecar");
     m_clipLabel->setText(QStringLiteral("<b>%1</b>&nbsp;&nbsp;%2").arg(QFileInfo(clip->path()).fileName().toHtmlEscaped(),
                                                                        details.join(QStringLiteral("  ·  ")).toHtmlEscaped()));
-    statusBar()->showMessage(tr("Blackmagic RAW SDK %1 · %2 decode").arg(BrawClip::sdkVersion(), clip->pipelineName()));
+    if (clip->format() == ClipFormat::Braw)
+        statusBar()->showMessage(tr("Blackmagic RAW SDK %1 · %2 decode").arg(BrawClip::sdkVersion(), clip->pipelineName()));
+    else
+        statusBar()->showMessage(tr("ProRes · decoded with FFmpeg"));
 
     applyPreviewLook();   // also decodes frame 0 and the filmstrip
     generateWaveform();
-    updateControls();
+    queueChanged();
 }
 
 void MainWindow::updateControls()
@@ -337,7 +377,10 @@ void MainWindow::updateControls()
     m_muteButton->setIcon(style()->standardIcon(m_muted ? QStyle::SP_MediaVolumeMuted : QStyle::SP_MediaVolume));
     m_muteButton->setToolTip(m_muted ? tr("Turn sound back on (M)") : tr("Mute playback (M)"));
     m_infoButton->setEnabled(hasClip);
+    m_addQueueButton->setEnabled(hasClip);
     m_scaleCombo->setEnabled(hasClip);
+    if (m_queuePanel)
+        m_queuePanel->setItems(m_queue, m_clip ? m_clip->path() : QString(), hasClip, !m_exporter->isRunning());
     // Clips with a LUT get a LUT switch; others get Rec.709 (if the SDK can convert them).
     m_lutBox->setVisible(hasClip && m_clip->hasLUT());
     m_rec709Box->setVisible(hasClip && !m_clip->hasLUT() && m_clip->canPreviewRec709());
@@ -352,8 +395,9 @@ void MainWindow::updateControls()
 void MainWindow::updateLabels()
 {
     if (!m_clip) {
-        for (QLabel *l : {m_positionLabel, m_inLabel, m_outLabel, m_durationLabel})
-            l->clear();
+        for (QPushButton *b : {m_positionLabel, m_inLabel, m_outLabel})
+            b->setText(QString());
+        m_durationLabel->clear();
         return;
     }
     const int selection = m_outFrame - m_inFrame + 1;
@@ -592,6 +636,7 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
     case Qt::Key_I:     setIn(); return;
     case Qt::Key_O:     setOut(); return;
     case Qt::Key_M:     if (m_clip->hasAudio()) setMuted(!m_muted); return;
+    case Qt::Key_A:     addCurrentRangeToQueue(); return;
     default: break;
     }
     QMainWindow::keyPressEvent(event);
@@ -629,7 +674,7 @@ void MainWindow::decodeNext()
     m_pendingFrame = -1;
     m_isDecoding = true;
 
-    std::shared_ptr<BrawClip> clip = m_clip;
+    std::shared_ptr<Clip> clip = m_clip;
     const PreviewScale scale = m_previewScale;
     QPointer<MainWindow> self(this);
     auto timer = std::make_shared<QElapsedTimer>();
@@ -667,7 +712,7 @@ void MainWindow::generateThumbnails()
     if (!m_clip || frameCount() <= 0)
         return;
     m_timeline->setThumbnails(QVector<QImage>(kThumbnailCount));
-    std::shared_ptr<BrawClip> clip = m_clip;
+    std::shared_ptr<Clip> clip = m_clip;
     std::shared_ptr<std::atomic<bool>> cancelled = m_backgroundCancel;
     // A new look regenerates them: tell any earlier run (same clip) to stop.
     static std::shared_ptr<std::atomic<bool>> previousRun;
@@ -702,7 +747,7 @@ void MainWindow::generateWaveform()
 {
     if (!m_clip || !m_clip->hasAudio() || m_clip->audioSampleCount() == 0 || frameCount() <= 0)
         return;
-    std::shared_ptr<BrawClip> clip = m_clip;
+    std::shared_ptr<Clip> clip = m_clip;
     std::shared_ptr<std::atomic<bool>> cancelled = m_backgroundCancel;
     QPointer<MainWindow> self(this);
     QThreadPool::globalInstance()->start([self, clip, cancelled] {
@@ -777,7 +822,7 @@ void MainWindow::showClipInfo()
     addSection(tr("Clip"), m_clip->clipMetadata());
 
     QPointer<QTreeWidget> treeGuard(tree);
-    std::shared_ptr<BrawClip> clip = m_clip;
+    std::shared_ptr<Clip> clip = m_clip;
     const int frame = m_currentFrame;
     const QString title = tr("Frame %1").arg(frame);
     QThreadPool::globalInstance()->start([clip, frame, treeGuard, title, addSection] {
@@ -801,10 +846,11 @@ void MainWindow::presentExportDialog()
         return;
     stopPlayback();
     const QFileInfo source(m_clip->path());
-    const QString suggested = source.dir().filePath(QStringLiteral("%1_%2-%3.braw")
-                                                        .arg(source.completeBaseName()).arg(m_inFrame).arg(m_outFrame));
+    const QString ext = m_clip->fileExtension();
+    const QString suggested = source.dir().filePath(QStringLiteral("%1_%2-%3.%4")
+                                                        .arg(source.completeBaseName()).arg(m_inFrame).arg(m_outFrame).arg(ext));
     const QString destination = QFileDialog::getSaveFileName(this, tr("Export Trimmed Clip"), suggested,
-                                                             tr("Blackmagic RAW (*.braw)"));
+        m_clip->format() == ClipFormat::ProRes ? tr("ProRes (*.mov)") : tr("Blackmagic RAW (*.braw)"));
     if (destination.isEmpty())
         return;
 
@@ -815,6 +861,7 @@ void MainWindow::presentExportDialog()
     job.sourceFrameCount = frameCount();
     job.destination = destination;
     job.overwrite = true;   // the save dialog already asked
+    job.fileDate = FileDateFixes::date(m_clip->path());
 
     const qint64 needed = Exporter::spaceNeeded(Exporter::expectedBytes(job));
     const qint64 free = Exporter::freeBytes(QFileInfo(destination).absolutePath());
@@ -825,28 +872,24 @@ void MainWindow::presentExportDialog()
         return;
     }
 
-    m_exportProgress = new QProgressDialog(this);
-    m_exportProgress->setWindowTitle(tr("Exporting"));
-    m_exportProgress->setRange(0, 1000);
-    m_exportProgress->setMinimumDuration(0);
-    m_exportProgress->setAutoClose(false);
-    m_exportProgress->setAutoReset(false);
-    m_exportProgress->setWindowModality(Qt::WindowModal);
-    m_exportProgress->setMinimumWidth(460);
-    connect(m_exportProgress, &QProgressDialog::canceled, m_exporter, &Exporter::cancel);
-    m_exportProgress->show();
+    startExport({job});
+}
 
-    m_exporter->run({job});
+void MainWindow::startExport(const QList<ExportJob> &jobs)
+{
+    stopPlayback();
+    m_exportDialog = new ExportProgressDialog(m_exporter, this);
+    m_exportDialog->show();
+    m_exporter->run(jobs);
     updateControls();
 }
 
 void MainWindow::onExportFinished(const QString &summary, const QStringList &failures, const QStringList &saved)
 {
-    if (m_exportProgress) {
-        m_exportProgress->disconnect(m_exporter);
-        m_exportProgress->close();
-        m_exportProgress->deleteLater();
-        m_exportProgress = nullptr;
+    if (m_exportDialog) {
+        m_exportDialog->hide();
+        m_exportDialog->deleteLater();
+        m_exportDialog = nullptr;
     }
     updateControls();
     if (!summary.isEmpty())
@@ -864,7 +907,7 @@ void MainWindow::onExportFinished(const QString &summary, const QStringList &fai
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 {
     for (const QUrl &url : event->mimeData()->urls()) {
-        if (url.isLocalFile() && url.toLocalFile().endsWith(QLatin1String(".braw"), Qt::CaseInsensitive)) {
+        if (url.isLocalFile() && Clip::canOpen(url.toLocalFile())) {
             event->acceptProposedAction();
             return;
         }
@@ -874,7 +917,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 void MainWindow::dropEvent(QDropEvent *event)
 {
     for (const QUrl &url : event->mimeData()->urls()) {
-        if (url.isLocalFile() && url.toLocalFile().endsWith(QLatin1String(".braw"), Qt::CaseInsensitive)) {
+        if (url.isLocalFile() && Clip::canOpen(url.toLocalFile())) {
             openClip(url.toLocalFile());
             return;
         }
@@ -892,5 +935,431 @@ void MainWindow::closeEvent(QCloseEvent *event)
         m_exporter->cancel();
     }
     stopPlayback();
+    QSettings settings;
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("window/queueVisible"), m_queueDock->isVisible());
     event->accept();
+}
+
+// ---- Menus and queue dock --------------------------------------------------------------------
+
+void MainWindow::buildMenus()
+{
+    QMenu *file = menuBar()->addMenu(tr("&File"));
+    file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::presentOpenDialog);
+    file->addAction(tr("&Export Trim…"), QKeySequence(QStringLiteral("Ctrl+E")), this, &MainWindow::presentExportDialog);
+    file->addSeparator();
+    file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
+
+    QMenu *clip = menuBar()->addMenu(tr("&Clip"));
+    clip->addAction(tr("Clip &Info"), QKeySequence(QStringLiteral("Ctrl+I")), this, &MainWindow::showClipInfo);
+    clip->addAction(tr("&Go to Frame or Timecode…"), QKeySequence(QStringLiteral("Ctrl+G")), this,
+                    [this] { openEntry(EntryTarget::Playhead); });
+    clip->addAction(tr("&Add Range to Queue\tA"), this, &MainWindow::addCurrentRangeToQueue);
+
+    QMenu *view = menuBar()->addMenu(tr("&View"));
+    QAction *toggle = m_queueDock->toggleViewAction();
+    toggle->setText(tr("Export &Queue"));
+    toggle->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+    view->addAction(toggle);
+    m_queueLeftAction = view->addAction(tr("Export Queue on &Left"));
+    m_queueLeftAction->setCheckable(true);
+    m_queueLeftAction->setToolTip(tr("Put the export queue on the left of the window (handy for left-handers)"));
+    m_queueLeftAction->setChecked(QSettings().value(QStringLiteral("queue/onLeft"), false).toBool());
+    connect(m_queueLeftAction, &QAction::toggled, this, [this](bool left) {
+        QSettings().setValue(QStringLiteral("queue/onLeft"), left);
+        placeQueueDock(left);
+    });
+    placeQueueDock(m_queueLeftAction->isChecked());
+
+    // Language: takes effect on the next start (Windows has no per-app language setting, unlike macOS).
+    view->addSeparator();
+    QMenu *languageMenu = view->addMenu(tr("&Language"));
+    auto *group = new QActionGroup(languageMenu);
+    const QString chosen = Translation::chosenLanguage();
+    QList<std::pair<QString, QString>> choices{{QString(), tr("Same as Windows")}};
+    choices += Translation::available();
+    for (const auto &[code, name] : choices) {
+        QAction *action = languageMenu->addAction(name);
+        action->setCheckable(true);
+        action->setChecked(code == chosen);
+        group->addAction(action);
+        const QString c = code;
+        connect(action, &QAction::triggered, this, [this, c] {
+            if (c == Translation::chosenLanguage())
+                return;
+            Translation::setChosenLanguage(c);
+            Log::info(QStringLiteral("Language set to %1").arg(c.isEmpty() ? QStringLiteral("Windows default") : c));
+            QMessageBox::information(this, tr("Language"), tr("DarnToc will use the new language the next time it starts."));
+        });
+        if (code.isEmpty())
+            languageMenu->addSeparator();
+    }
+
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("DarnToc &Help"), QKeySequence::HelpContents, this, [this] { HelpWindow::showHelp(this); });
+    help->addSeparator();
+    help->addAction(tr("Send &Error Report…"), this, [this] { ErrorReport::send(this); });
+    help->addAction(tr("Show &Log File"), this, [] { ErrorReport::revealLog(); });
+    help->addSeparator();
+    help->addAction(tr("&About DarnToc"), this, [this] {
+        QMessageBox::about(this, tr("About DarnToc"),
+            QStringLiteral("<h3>DarnToc %1</h3><p>%2</p><p><small>%3</small></p>").arg(
+                QApplication::applicationVersion(),
+                tr("Lossless trims for Blackmagic RAW and ProRes.").toHtmlEscaped(),
+                tr("This application uses the Blackmagic RAW SDK. Blackmagic RAW SDK and its API libraries © Blackmagic Design Pty. Ltd. "
+                   "All rights reserved. Blackmagic Design, Blackmagic and Blackmagic RAW are trademarks of Blackmagic Design Pty. Ltd. "
+                   "DarnToc is not made, endorsed or supported by Blackmagic Design.").toHtmlEscaped()
+                + QStringLiteral(" ") + tr("ProRes is a trademark of Apple Inc.").toHtmlEscaped()
+                + QStringLiteral("<br><br>") + tr("ProRes support uses FFmpeg (LGPL), see the Licences folder.").toHtmlEscaped()));
+    });
+}
+
+void MainWindow::buildQueueDock()
+{
+    m_queuePanel = new QueuePanel(this);
+    m_queueDock = new QDockWidget(tr("Export Queue"), this);
+    m_queueDock->setObjectName(QStringLiteral("queueDock"));
+    m_queueDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_queueDock->setFeatures(QDockWidget::DockWidgetClosable);
+    m_queueDock->setTitleBarWidget(new QWidget(m_queueDock));   // the panel has its own header
+    m_queueDock->setWidget(m_queuePanel);
+    m_queueDock->setFocusPolicy(Qt::NoFocus);
+    addDockWidget(Qt::RightDockWidgetArea, m_queueDock);
+    m_queueDock->setVisible(QSettings().value(QStringLiteral("window/queueVisible"), false).toBool());
+
+    connect(m_queueDock, &QDockWidget::visibilityChanged, this, [this] {
+        m_queueButton->setChecked(m_queueDock->isVisible());
+    });
+    connect(m_queueButton, &QPushButton::clicked, this, [this](bool on) { m_queueDock->setVisible(on); });
+
+    connect(m_queuePanel, &QueuePanel::addRequested, this, &MainWindow::addCurrentRangeToQueue);
+    connect(m_queuePanel, &QueuePanel::exportRequested, this, &MainWindow::exportQueue);
+    connect(m_queuePanel, &QueuePanel::removeExportedRequested, this, &MainWindow::clearExportedFromQueue);
+    connect(m_queuePanel, &QueuePanel::clearRequested, this, &MainWindow::clearQueue);
+    connect(m_queuePanel, &QueuePanel::showRequested, this, &MainWindow::loadQueueItem);
+    connect(m_queuePanel, &QueuePanel::renameRequested, this, &MainWindow::renameQueueItem);
+    connect(m_queuePanel, &QueuePanel::removeRequested, this, &MainWindow::removeQueueItem);
+}
+
+void MainWindow::placeQueueDock(bool left)
+{
+    const bool visible = !m_queueDock->isHidden();
+    removeDockWidget(m_queueDock);
+    addDockWidget(left ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea, m_queueDock);
+    m_queueDock->setVisible(visible);
+}
+
+// ---- Queue -----------------------------------------------------------------------------------
+
+int MainWindow::pendingQueueCount() const
+{
+    int n = 0;
+    for (const QueueItem &item : m_queue)
+        if (!item.exported)
+            n++;
+    return n;
+}
+
+QString MainWindow::defaultLabel(int in, int out) const
+{
+    const QString stem = m_clip ? QFileInfo(m_clip->path()).completeBaseName() : QStringLiteral("clip");
+    return QStringLiteral("%1_%2-%3").arg(stem).arg(in).arg(out);
+}
+
+void MainWindow::queueChanged()
+{
+    QueueStore::save(m_queue);
+    m_queueButton->setText(tr("Export Queue (%1)").arg(pendingQueueCount()));
+    QVector<std::pair<int, int>> ranges;
+    if (m_clip)
+        for (const QueueItem &item : m_queue)
+            if (item.sourcePath.compare(m_clip->path(), Qt::CaseInsensitive) == 0)
+                ranges.append({item.inFrame, item.outFrame});
+    m_timeline->setQueuedRanges(ranges);
+    updateControls();
+}
+
+/// Adds the current In/Out as a queue item (ignores exact duplicates).
+void MainWindow::addCurrentRangeToQueue()
+{
+    if (!m_clip)
+        return;
+    m_queueDock->show();
+    for (const QueueItem &item : m_queue)
+        if (item.sourcePath.compare(m_clip->path(), Qt::CaseInsensitive) == 0 && item.inFrame == m_inFrame && item.outFrame == m_outFrame)
+            return;
+    QueueItem item;
+    item.sourcePath = m_clip->path();
+    item.sourceFrameCount = frameCount();
+    item.frameRate = m_clip->frameRate();
+    item.inFrame = m_inFrame;
+    item.outFrame = m_outFrame;
+    item.label = defaultLabel(m_inFrame, m_outFrame);
+    item.inTimecode = timecode(m_inFrame);
+    item.outTimecode = timecode(m_outFrame);
+    m_queue.append(item);
+    queueChanged();
+}
+
+void MainWindow::removeQueueItem(const QUuid &id)
+{
+    m_queue.removeIf([&](const QueueItem &item) { return item.id == id; });
+    queueChanged();
+}
+
+void MainWindow::renameQueueItem(const QUuid &id)
+{
+    for (QueueItem &item : m_queue) {
+        if (item.id != id)
+            continue;
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Rename Range"),
+            tr("This becomes the exported file's name (.braw is added)."), QLineEdit::Normal, item.label, &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            item.label = name.trimmed();
+            queueChanged();
+        }
+        return;
+    }
+}
+
+/// Opens the item's clip if needed and restores its In/Out.
+void MainWindow::loadQueueItem(const QUuid &id)
+{
+    const auto it = std::find_if(m_queue.cbegin(), m_queue.cend(), [&](const QueueItem &i) { return i.id == id; });
+    if (it == m_queue.cend())
+        return;
+    const QueueItem item = *it;
+    QPointer<MainWindow> self(this);
+    const auto applyRange = [self, item] {
+        if (!self || !self->m_clip || self->m_clip->path().compare(item.sourcePath, Qt::CaseInsensitive) != 0)
+            return;
+        self->stopPlayback();
+        self->m_outFrame = qMin(item.outFrame, self->lastFrame());
+        self->m_inFrame = qMin(item.inFrame, self->m_outFrame);
+        self->seek(self->m_inFrame);
+        self->updateLabels();
+    };
+    if (m_clip && m_clip->path().compare(item.sourcePath, Qt::CaseInsensitive) == 0) {
+        applyRange();
+        return;
+    }
+    if (!QFileInfo::exists(item.sourcePath)) {
+        QMessageBox::warning(this, tr("DarnToc"), tr("Can't find %1. Is its drive connected?").arg(item.sourceName()));
+        return;
+    }
+    openClip(item.sourcePath, applyRange);
+}
+
+void MainWindow::clearQueue()
+{
+    if (m_queue.isEmpty())
+        return;
+    if (QMessageBox::question(this, tr("Clear All"), tr("Remove every range from the queue? The clips themselves are untouched."))
+        != QMessageBox::Yes)
+        return;
+    m_queue.clear();
+    queueChanged();
+}
+
+void MainWindow::clearExportedFromQueue()
+{
+    m_queue.removeIf([](const QueueItem &item) { return item.exported; });
+    queueChanged();
+}
+
+/// Exports every not-yet-exported queue item into one folder, named by its label.
+void MainWindow::exportQueue()
+{
+    if (m_exporter->isRunning())
+        return;
+    QList<QueueItem> items;
+    for (const QueueItem &item : m_queue)
+        if (!item.exported)
+            items << item;
+    if (items.isEmpty())
+        return;
+    stopPlayback();
+
+    QStringList missing;
+    for (const QueueItem &item : items)
+        if (!QFileInfo::exists(item.sourcePath) && !missing.contains(item.sourceName()))
+            missing << item.sourceName();
+    if (!missing.isEmpty()) {
+        missing.sort();
+        QMessageBox::warning(this, tr("DarnToc"), tr("These source clips can't be found (is the drive connected?):")
+                                                      + QStringLiteral("\n\n") + missing.join(QLatin1Char('\n')));
+        return;
+    }
+
+    for (;;) {
+        const QString folder = QFileDialog::getExistingDirectory(this,
+            items.size() == 1 ? tr("Choose a folder for the trimmed clip. Existing files are never overwritten.")
+                              : tr("Choose a folder for %1 trimmed clips. Existing files are never overwritten.").arg(items.size()),
+            QFileInfo(items.first().sourcePath).absolutePath());
+        if (folder.isEmpty())
+            return;
+
+        // Too big for the drive? Untick entries until it fits, or pick another folder.
+        qint64 total = 0;
+        for (const QueueItem &item : items)
+            total += item.expectedBytes();
+        const qint64 free = Exporter::freeBytes(folder);
+        if (free >= 0 && Exporter::spaceNeeded(total) > free) {
+            SpaceCheckDialog check(folder, free, items, this);
+            if (check.exec() == QDialog::Accepted) {
+                runQueueExport(check.includedItems(), folder);
+                return;
+            }
+            if (check.chooseAnotherFolder())
+                continue;
+            return;
+        }
+        runQueueExport(items, folder);
+        return;
+    }
+}
+
+void MainWindow::runQueueExport(const QList<QueueItem> &items, const QString &folder)
+{
+    QList<ExportJob> jobs;
+    for (const QueueItem &item : items) {
+        ExportJob job;
+        job.sourcePath = item.sourcePath;
+        job.startFrame = item.inFrame;
+        job.frameCount = item.frameCount();
+        job.sourceFrameCount = item.sourceFrameCount;
+        job.destination = QDir(folder).filePath(safeFileName(item.label) + QLatin1Char('.')
+                                                + Clip::extensionFor(Clip::formatOf(item.sourcePath)));
+        job.overwrite = false;
+        job.queueItemId = item.id;
+        job.fileDate = FileDateFixes::date(item.sourcePath);
+        jobs << job;
+    }
+    startExport(jobs);
+}
+
+// ---- Typed positions -------------------------------------------------------------------------
+
+void MainWindow::openEntry(EntryTarget target)
+{
+    if (!m_clip)
+        return;
+    stopPlayback();
+    const int prefill = target == EntryTarget::InPoint ? m_inFrame : target == EntryTarget::OutPoint ? m_outFrame : m_currentFrame;
+    const QString title = target == EntryTarget::InPoint ? tr("Set In") : target == EntryTarget::OutPoint ? tr("Set Out") : tr("Go To");
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, title,
+        tr("Frame number (405), timecode (06:40:18:05), or offset from the playhead (+5, -10):"),
+        QLineEdit::Normal, QString::number(prefill), &ok);
+    if (ok && !text.trimmed().isEmpty())
+        applyEntry(text, target);
+}
+
+bool MainWindow::applyEntry(const QString &text, EntryTarget target)
+{
+    bool ok = false;
+    const int frame = frameFromText(text, &ok);
+    if (!ok) {
+        flashError(tr("\"%1\" isn't a frame number, timecode or +/- offset.").arg(text.trimmed()));
+        return false;
+    }
+    if (frame < 0 || frame > lastFrame()) {
+        flashError(tr("Frame %1 is outside this clip (0–%2).").arg(frame).arg(lastFrame()));
+        return false;
+    }
+    stopPlayback();
+    switch (target) {
+    case EntryTarget::Playhead: seek(frame); break;
+    case EntryTarget::InPoint:  seek(frame); setIn(); break;
+    case EntryTarget::OutPoint: seek(frame); setOut(); break;
+    }
+    return true;
+}
+
+int MainWindow::frameFromText(const QString &input, bool *ok)
+{
+    *ok = false;
+    QString t = input.trimmed();
+    t.replace(QChar(0x2212), QLatin1Char('-'));   // typographic minus
+    if (t.isEmpty())
+        return 0;
+    if (t.startsWith(QLatin1Char('+')) || t.startsWith(QLatin1Char('-'))) {
+        bool numeric = false;
+        const int d = t.mid(1).toInt(&numeric);
+        if (numeric) {
+            *ok = true;
+            return m_currentFrame + (t.startsWith(QLatin1Char('+')) ? d : -d);
+        }
+    }
+    bool numeric = false;
+    const int n = t.toInt(&numeric);
+    if (numeric) {
+        *ok = true;
+        return n;
+    }
+    const int fps = qMax(int(qRound(m_clip ? double(m_clip->frameRate()) : 25.0)), 1);
+    const auto timecodeFrames = [fps](const QString &tc, bool *valid) {
+        const QStringList parts = tc.split(QRegularExpression(QStringLiteral("[:;.]")), Qt::SkipEmptyParts);
+        *valid = parts.size() == 4;
+        int values[4] = {};
+        for (int i = 0; *valid && i < 4; i++)
+            values[i] = parts[i].toInt(valid);
+        return ((values[0] * 60 + values[1]) * 60 + values[2]) * fps + values[3];
+    };
+    bool typedOk = false, startOk = false;
+    const int typed = timecodeFrames(t, &typedOk);
+    const int start = timecodeFrames(timecode(0), &startOk);
+    if (!typedOk || !startOk)
+        return 0;
+    *ok = true;
+    return typed - start;
+}
+
+void MainWindow::flashError(const QString &message)
+{
+    statusBar()->showMessage(message, 4000);
+    QApplication::beep();
+}
+
+// ---- File date in the future -----------------------------------------------------------------
+
+/// If the clip's file date is later than this PC's clock, offers to correct it for the original
+/// file and/or the trims exported from it. Only file system dates change, never the clip's contents.
+void MainWindow::offerFileDateFix(const QString &path)
+{
+    const FileDates::Dates dates = FileDates::read(path);
+    const QString name = QFileInfo(path).fileName();
+    Log::info(QStringLiteral("File dates of %1: created %2, modified %3").arg(name,
+        dates.created.isValid() ? dates.created.toString(Qt::ISODate) : QStringLiteral("none"),
+        dates.modified.isValid() ? dates.modified.toString(Qt::ISODate) : QStringLiteral("none")));
+    const QString key = path.toLower();
+    if (m_fileDateAsked.contains(key) || FileDateFixes::date(path).isValid())
+        return;
+    const QDateTime future = FileDates::futureDate(path);
+    if (!future.isValid())
+        return;
+    m_fileDateAsked.insert(key);
+    Log::info(QStringLiteral("%1 has a file date in the future: %2").arg(name, future.toString(Qt::ISODate)));
+
+    FileDateDialog dialog(name, future, this);
+    if (dialog.exec() != QDialog::Accepted || (!dialog.fixOriginal() && !dialog.fixTrims())) {
+        Log::info(QStringLiteral("File date not corrected for %1").arg(name));
+        return;
+    }
+    const QDateTime date = dialog.date();
+    if (dialog.fixOriginal()) {
+        QString error;
+        if (FileDates::correct(path, date, &error)) {
+            Log::info(QStringLiteral("Corrected file date of %1 to %2").arg(name, date.toString(Qt::ISODate)));
+        } else {
+            Log::error(QStringLiteral("Couldn't correct file date of %1: %2").arg(name, error));
+            QMessageBox::warning(this, tr("DarnToc"), tr("Couldn't change the file date of %1: %2").arg(name, error));
+        }
+    }
+    if (dialog.fixTrims()) {
+        FileDateFixes::remember(date, path);
+        Log::info(QStringLiteral("Trims from %1 will be dated %2").arg(name, date.toString(Qt::ISODate)));
+    }
 }

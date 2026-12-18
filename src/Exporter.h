@@ -4,6 +4,7 @@
 // frame-counted, and only then renamed, so an interrupted or bad export never looks like a clip.
 // Port of the Mac Exporter.swift.
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
@@ -24,6 +25,8 @@ struct ExportJob
     bool overwrite = false;
     /// Queue item this job came from, if any.
     QUuid queueItemId;
+    /// Corrected date for the new file (source clip had a future file date), or invalid to leave it.
+    QDateTime fileDate;
 };
 
 class Exporter : public QObject

@@ -1,13 +1,17 @@
 // DarnToc for Windows (Qt). Port of the Mac app: lossless trims of Blackmagic RAW clips.
 
+#include "Diagnostics.h"
 #include "Log.h"
+#include "Translation.h"
 #include "MainWindow.h"
 #include "TrimHelper.h"
 #include "braw/BrawClip.h"
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QIcon>
 #include <QSysInfo>
+#include <QTimer>
 
 #include <cstring>
 
@@ -23,18 +27,23 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("DarnToc"));
     QApplication::setApplicationName(QStringLiteral("DarnToc"));
     QApplication::setApplicationVersion(QStringLiteral(DARNTOC_VERSION));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/resources/DarnToc.png")));
 
     Log::init();
-    Log::info(QStringLiteral("DarnToc %1 starting (Qt %2, %3)")
-                  .arg(QStringLiteral(DARNTOC_VERSION), QString::fromLatin1(qVersion()), QSysInfo::buildAbi()));
+    const QString language = Translation::install(app.arguments());
     BrawClip::setLogHandler([](const QString &m) { Log::info(QStringLiteral("SDK: ") + m); });
+    Diagnostics::start();
+    Log::info(QStringLiteral("Language: %1").arg(language));
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [] { Diagnostics::endSession(); });
 
     MainWindow window;
     window.show();
+    // Give the window a moment to appear before asking about the last session.
+    QTimer::singleShot(1000, &window, [&window] { ErrorReport::offerAfterAbnormalExit(&window); });
 
     // "Open with DarnToc" / drag onto the .exe
     const QStringList args = app.arguments();
-    if (args.size() >= 2 && QFileInfo::exists(args[1]))
+    if (args.size() >= 2 && !args[1].startsWith(QLatin1String("--")) && QFileInfo::exists(args[1]))
         window.openClip(args[1]);
 
     return app.exec();

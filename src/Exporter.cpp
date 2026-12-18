@@ -1,8 +1,9 @@
 #include "Exporter.h"
 
+#include "FileDates.h"
 #include "Log.h"
 #include "TrimHelper.h"
-#include "braw/BrawClip.h"
+#include "Clip.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -147,7 +148,8 @@ void Exporter::onHelperFinished(bool success, const QString &error, bool stopped
         return;
     }
 
-    Log::info(QStringLiteral("SDK trim progress: %1 callbacks for %2 frames").arg(callbacks).arg(job.frameCount));
+    if (Clip::formatOf(job.sourcePath) == ClipFormat::Braw)
+        Log::info(QStringLiteral("SDK trim progress: %1 callbacks for %2 frames").arg(callbacks).arg(job.frameCount));
 
     // Verify off the GUI thread: the new file must open and contain exactly the frames asked for.
     const QString partial = m_currentPartial;
@@ -155,7 +157,7 @@ void Exporter::onHelperFinished(bool success, const QString &error, bool stopped
     QThreadPool::globalInstance()->start([self, partial] {
         QString error;
         qint64 frames = -1;
-        if (std::shared_ptr<BrawClip> clip = BrawClip::open(partial, &error))
+        if (std::shared_ptr<Clip> clip = Clip::open(partial, &error))
             frames = qint64(clip->frameCount());
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, frames, error] {
             if (self)
@@ -188,6 +190,13 @@ void Exporter::onVerified(qint64 frames, const QString &error)
         m_failures << QStringLiteral("%1: %2").arg(m_currentName, tr("couldn't rename the finished file"));
         jobDone();
         return;
+    }
+    if (job.fileDate.isValid()) {
+        QString dateError;
+        if (FileDates::stamp(m_currentDestination, job.fileDate, &dateError))
+            Log::info(QStringLiteral("Dated %1 %2 (corrected source date)").arg(m_currentName, job.fileDate.toString(Qt::ISODate)));
+        else
+            Log::warning(QStringLiteral("Couldn't set file date of %1: %2").arg(m_currentName, dateError));
     }
     Log::info(QStringLiteral("Export saved and verified: %1 (%2 s)").arg(m_currentName).arg(m_jobStarted.elapsed() / 1000));
     m_saved << m_currentDestination;

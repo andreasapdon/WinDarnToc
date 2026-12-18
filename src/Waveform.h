@@ -9,13 +9,13 @@
 #include <functional>
 #include <memory>
 
-class BrawClip;
+class Clip;
 
 namespace Waveform {
 /// Reads the whole clip (blocking: run on a worker thread). Each value is the loudest sample (0…1,
 /// any channel) in one equal slice of the clip's video length. `update` gets the peaks so far
 /// about every 0.25 s and once at the end, unless `cancelled` is set.
-void scan(const std::shared_ptr<BrawClip> &clip, int bins, const std::shared_ptr<std::atomic<bool>> &cancelled,
+void scan(const std::shared_ptr<Clip> &clip, int bins, const std::shared_ptr<std::atomic<bool>> &cancelled,
           const std::function<void(const QVector<float> &peaks)> &update);
 
 /// Height of a peak (0…1) on a decibel scale from −48 dB, so quiet sound still shows next to a clap.

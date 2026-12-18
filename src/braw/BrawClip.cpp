@@ -480,52 +480,52 @@ void BrawClip::setLogHandler(std::function<void(const QString &)> handler)
 
 QString BrawClip::sdkVersion()
 {
-    IBlackmagicRawFactory *factory = createFactory();
-    if (factory == nullptr)
-        return {};
-
-    // The DLL's own file version is reliable (the configuration's GetVersion has reported "0.0").
-    QString version;
-    if (HMODULE module = GetModuleHandleW(L"BlackmagicRawAPI.dll")) {
-        wchar_t path[MAX_PATH + 1] = {};
-        if (GetModuleFileNameW(module, path, MAX_PATH) > 0) {
-            DWORD ignored = 0;
-            const DWORD size = GetFileVersionInfoSizeW(path, &ignored);
-            if (size > 0) {
+    // The Windows SDK's DLL has no version resource and IBlackmagicRawConfiguration::GetVersion
+    // reports "0.0", so the version DarnToc was built against is used. If the DLL ever gains a real
+    // version number, that wins.
+    static const QString version = [] {
+        IBlackmagicRawFactory *factory = createFactory();
+        if (factory == nullptr)
+            return QString();
+        QString fromDll;
+        if (HMODULE module = GetModuleHandleW(L"BlackmagicRawAPI.dll")) {
+            wchar_t path[MAX_PATH + 1] = {};
+            if (GetModuleFileNameW(module, path, MAX_PATH) > 0) {
+                DWORD ignored = 0;
+                const DWORD size = GetFileVersionInfoSizeW(path, &ignored);
                 std::vector<char> info(size);
                 VS_FIXEDFILEINFO *fixed = nullptr;
                 UINT fixedSize = 0;
-                if (GetFileVersionInfoW(path, 0, size, info.data())
+                if (size > 0 && GetFileVersionInfoW(path, 0, size, info.data())
                     && VerQueryValueW(info.data(), L"\\", reinterpret_cast<LPVOID *>(&fixed), &fixedSize)
-                    && fixed != nullptr) {
-                    version = QStringLiteral("%1.%2.%3.%4")
+                    && fixed != nullptr && (fixed->dwFileVersionMS != 0 || fixed->dwFileVersionLS != 0)) {
+                    fromDll = QStringLiteral("%1.%2.%3.%4")
                                   .arg(HIWORD(fixed->dwFileVersionMS)).arg(LOWORD(fixed->dwFileVersionMS))
                                   .arg(HIWORD(fixed->dwFileVersionLS)).arg(LOWORD(fixed->dwFileVersionLS));
                 }
             }
         }
-    }
-
-    if (version.isEmpty()) {
+        // Logged for diagnostics: which camera models this SDK build knows about.
         IBlackmagicRaw *codec = nullptr;
         if (SUCCEEDED(factory->CreateCodec(&codec))) {
             IBlackmagicRawConfiguration *config = nullptr;
             if (SUCCEEDED(codec->QueryInterface(IID_IBlackmagicRawConfiguration, reinterpret_cast<LPVOID *>(&config)))) {
                 BSTR v = nullptr;
-                if (SUCCEEDED(config->GetVersion(&v)))
-                    version = fromBstr(v);
+                if (SUCCEEDED(config->GetCameraSupportVersion(&v)))
+                    brawLog(QStringLiteral("SDK camera support version: %1").arg(fromBstr(v)));
                 config->Release();
             }
             codec->Release();
         }
-    }
-    factory->Release();
+        factory->Release();
+        return fromDll.isEmpty() ? QStringLiteral(BRAW_SDK_VERSION) : fromDll;
+    }();
     return version;
 }
 
 BrawClip::BrawClip() : d(std::make_unique<Impl>()) {}
 
-std::shared_ptr<BrawClip> BrawClip::open(const QString &path, QString *error)
+std::shared_ptr<BrawClip> BrawClip::openBraw(const QString &path, QString *error)
 {
     std::shared_ptr<BrawClip> clip(new BrawClip());
     if (!clip->init(path, error))

@@ -4,26 +4,11 @@
 // Each instance owns its own codec, so clips are independent. Completion and progress callbacks
 // run on an SDK worker thread: hop to the GUI thread yourself (QMetaObject::invokeMethod).
 
-#include <QImage>
-#include <QString>
-#include <QVariantMap>
+#include "Clip.h"
 
 #include <atomic>
-#include <functional>
-#include <memory>
-#include <vector>
 
-enum class PreviewLook { AsShot = 0, Rec709, NoLUT };
-enum class PreviewScale { Full = 0, Half, Quarter, Eighth };
-
-struct AudioChunk
-{
-    quint32 channels = 0;
-    quint32 frames = 0;
-    std::vector<float> interleaved;   // frames * channels, -1…1
-};
-
-class BrawClip
+class BrawClip : public Clip
 {
 public:
     /// SDK version string, e.g. "6.1.0.12". Empty if the SDK could not be loaded.
@@ -32,47 +17,47 @@ public:
     static void setLogHandler(std::function<void(const QString &)> handler);
 
     /// Opens a clip. Slow for big clips: call off the GUI thread. Returns null and sets `error` on failure.
-    static std::shared_ptr<BrawClip> open(const QString &path, QString *error);
+    static std::shared_ptr<BrawClip> openBraw(const QString &path, QString *error);
 
-    ~BrawClip();
+    ~BrawClip() override;
     BrawClip(const BrawClip &) = delete;
     BrawClip &operator=(const BrawClip &) = delete;
 
-    QString path() const { return m_path; }
-    quint64 frameCount() const { return m_frameCount; }
-    float frameRate() const { return m_frameRate; }
-    quint32 width() const { return m_width; }
-    quint32 height() const { return m_height; }
-    QString cameraType() const { return m_cameraType; }
-    QString pipelineName() const { return m_pipelineName; }
+    QString path() const override { return m_path; }
+    quint64 frameCount() const override { return m_frameCount; }
+    float frameRate() const override { return m_frameRate; }
+    quint32 width() const override { return m_width; }
+    quint32 height() const override { return m_height; }
+    QString cameraType() const override { return m_cameraType; }
+    QString pipelineName() const override { return m_pipelineName; }
 
-    bool canPreviewRec709() const { return m_canPreviewRec709; }
-    bool hasLUT() const { return m_hasLUT; }
-    QString lutMode() const { return m_lutMode; }
-    QString rec709Description() const { return m_rec709Description; }
-    PreviewLook previewLook() const { return m_previewLook.load(); }
-    void setPreviewLook(PreviewLook look) { m_previewLook.store(look); }
+    bool canPreviewRec709() const override { return m_canPreviewRec709; }
+    bool hasLUT() const override { return m_hasLUT; }
+    QString lutMode() const override { return m_lutMode; }
+    QString rec709Description() const override { return m_rec709Description; }
+    PreviewLook previewLook() const override { return m_previewLook.load(); }
+    void setPreviewLook(PreviewLook look) override { m_previewLook.store(look); }
 
-    bool hasAudio() const { return m_hasAudio; }
-    quint32 audioSampleRate() const { return m_audioSampleRate; }
-    quint32 audioChannelCount() const { return m_audioChannelCount; }
-    quint32 audioBitDepth() const { return m_audioBitDepth; }
-    quint64 audioSampleCount() const { return m_audioSampleCount; }
+    bool hasAudio() const override { return m_hasAudio; }
+    quint32 audioSampleRate() const override { return m_audioSampleRate; }
+    quint32 audioChannelCount() const override { return m_audioChannelCount; }
+    quint32 audioBitDepth() const override { return m_audioBitDepth; }
+    quint64 audioSampleCount() const override { return m_audioSampleCount; }
     /// Reads up to `maxFrames` sample frames from `startSample`. Synchronous; call off the GUI thread.
-    bool readAudio(qint64 startSample, quint32 maxFrames, AudioChunk *out);
+    bool readAudio(qint64 startSample, quint32 maxFrames, AudioChunk *out) override;
 
     /// True if a .sidecar next to the clip was loaded. Its settings are written into trimmed files.
-    bool hasSidecar() const { return m_hasSidecar; }
+    bool hasSidecar() const override { return m_hasSidecar; }
     /// Clip-level metadata (camera, lens, scene/take…). Large arrays are summarised.
-    QVariantMap clipMetadata() const;
+    QVariantMap clipMetadata() const override;
     /// Per-frame metadata (ISO, white balance, shutter…) plus the frame's processing settings.
-    void readFrameMetadata(quint64 frameIndex, std::function<void(QVariantMap metadata, bool ok)> completion);
+    void readFrameMetadata(quint64 frameIndex, std::function<void(QVariantMap metadata, bool ok)> completion) override;
 
-    QString timecodeForFrame(quint64 frameIndex) const;
+    QString timecodeForFrame(quint64 frameIndex) const override;
 
     /// Decodes one frame to an RGB image using the current preview look.
     void decodeFrame(quint64 frameIndex, PreviewScale scale,
-                     std::function<void(QImage image, QString error)> completion);
+                     std::function<void(QImage image, QString error)> completion) override;
 
     /// Lossless SDK trim of frames [startFrame, startFrame + frameCount) to a new .braw. One at a time.
     bool trim(const QString &destination, quint64 startFrame, quint64 frameCount,

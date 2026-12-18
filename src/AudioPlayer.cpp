@@ -1,7 +1,7 @@
 #include "AudioPlayer.h"
 
 #include "Log.h"
-#include "braw/BrawClip.h"
+#include "Clip.h"
 
 #include <QAudioDevice>
 #include <QAudioSink>
@@ -23,7 +23,7 @@
 class AudioPlayer::Generator : public QIODevice
 {
 public:
-    Generator(std::shared_ptr<BrawClip> clip, const QAudioFormat &format)
+    Generator(std::shared_ptr<Clip> clip, const QAudioFormat &format)
         : m_clip(std::move(clip)), m_format(format)
     {
         m_outRate = format.sampleRate();
@@ -212,7 +212,7 @@ private:
         return m_cacheFrames > 0;
     }
 
-    std::shared_ptr<BrawClip> m_clip;
+    std::shared_ptr<Clip> m_clip;
     QAudioFormat m_format;
     int m_outRate = 48000;
     int m_outChannels = 2;
@@ -238,7 +238,7 @@ private:
 
 // ---------------------------------------------------------------------------------------------
 
-std::unique_ptr<AudioPlayer> AudioPlayer::create(std::shared_ptr<BrawClip> clip)
+std::unique_ptr<AudioPlayer> AudioPlayer::create(std::shared_ptr<Clip> clip)
 {
     if (!clip || !clip->hasAudio())
         return nullptr;
@@ -261,7 +261,7 @@ std::unique_ptr<AudioPlayer> AudioPlayer::create(std::shared_ptr<BrawClip> clip)
     return std::unique_ptr<AudioPlayer>(new AudioPlayer(std::move(clip), format, device));
 }
 
-AudioPlayer::AudioPlayer(std::shared_ptr<BrawClip> clip, const QAudioFormat &format, const QAudioDevice &device)
+AudioPlayer::AudioPlayer(std::shared_ptr<Clip> clip, const QAudioFormat &format, const QAudioDevice &device)
     : m_clip(std::move(clip)), m_format(format)
 {
     m_generator = new Generator(m_clip, m_format);
