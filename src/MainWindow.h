@@ -1,0 +1,144 @@
+#pragma once
+
+#include "braw/BrawClip.h"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMainWindow>
+#include <QStyle>
+#include <QTimer>
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+
+class AudioPlayer;
+class Exporter;
+class PreviewWidget;
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QProgressDialog;
+class QPushButton;
+class QToolButton;
+class TimelineWidget;
+
+/// The DarnToc window: preview, filmstrip/waveform timeline, transport, In/Out and export.
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    void openClip(const QString &path);
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    void buildUi();
+    QToolButton *makeTransportButton(QStyle::StandardPixmap icon, const QString &tip);
+    void presentOpenDialog();
+    void install(std::shared_ptr<BrawClip> clip);
+    void updateControls();
+    void updateLabels();
+
+    // Navigation
+    void seek(int frame);
+    void step(int delta);
+    void setIn();
+    void setOut();
+    void dragIn(int frame);
+    void dragOut(int frame);
+    void goToIn();
+    void goToOut();
+
+    // Playback (drops frames if decode can't keep up)
+    void togglePlay();
+    void play();
+    void shuttle(bool forward);
+    void shuttleSlow(bool forward);
+    void startShuttle(double rate);
+    void startPlayback(double rate, int limit);
+    void stopPlayback();
+    void playTick();
+    bool isPlaying() const { return m_playRate != 0; }
+    bool isSlowShuttle() const { return isPlaying() && std::abs(m_playRate) < 1; }
+    void setMuted(bool muted);
+    void endSlowShuttle();
+
+    // Preview
+    void applyPreviewLook();
+    void requestFrame(int frame);
+    void decodeNext();
+    void generateThumbnails();
+    void generateWaveform();
+
+    QString timecode(int frame);
+    void showClipInfo();
+
+    void presentExportDialog();
+    void onExportFinished(const QString &summary, const QStringList &failures, const QStringList &saved);
+
+    std::shared_ptr<BrawClip> m_clip;
+    std::unique_ptr<AudioPlayer> m_audio;
+    int m_openGeneration = 0;
+    QString m_openingName;
+
+    int m_currentFrame = 0;
+    int m_inFrame = 0;
+    int m_outFrame = 0;
+    int frameCount() const { return m_clip ? int(m_clip->frameCount()) : 0; }
+    int lastFrame() const { return qMax(frameCount() - 1, 0); }
+
+    PreviewScale m_previewScale = PreviewScale::Quarter;
+    bool m_isDecoding = false;
+    int m_pendingFrame = -1;
+    bool m_awaitingFirstFrame = false;
+    QHash<int, QString> m_timecodeCache;
+    std::shared_ptr<std::atomic<bool>> m_backgroundCancel;   // thumbnails + waveform for the open clip
+
+    // Playback
+    static constexpr int kThumbnailCount = 16;
+    static constexpr int kWaveformBins = 4000;
+    static constexpr double kMaxShuttleSpeed = 8.0;
+    double m_playRate = 0;   // 1 normal, 2/4/8 shuttle, ±0.5 slow, negative backwards; 0 stopped
+    int m_playStartFrame = 0;
+    int m_playLimit = 0;
+    QElapsedTimer m_playClock;
+    QTimer m_playTimer;
+    bool m_muted = false;
+    bool m_kHeld = false;
+    int m_slowKey = 0;        // Qt::Key_J or Key_L while held with K
+    QTimer m_slowTimer;
+
+    Exporter *m_exporter = nullptr;
+    QProgressDialog *m_exportProgress = nullptr;
+
+    // Widgets
+    PreviewWidget *m_preview = nullptr;
+    TimelineWidget *m_timeline = nullptr;
+    QLabel *m_positionLabel = nullptr;
+    QLabel *m_inLabel = nullptr;
+    QLabel *m_outLabel = nullptr;
+    QLabel *m_durationLabel = nullptr;
+    QLabel *m_clipLabel = nullptr;
+    QCheckBox *m_rec709Box = nullptr;
+    QCheckBox *m_lutBox = nullptr;
+    QComboBox *m_scaleCombo = nullptr;
+    QPushButton *m_infoButton = nullptr;
+    QToolButton *m_goInButton = nullptr;
+    QToolButton *m_backButton = nullptr;
+    QToolButton *m_playButton = nullptr;
+    QToolButton *m_forwardButton = nullptr;
+    QToolButton *m_goOutButton = nullptr;
+    QToolButton *m_muteButton = nullptr;
+    QPushButton *m_inButton = nullptr;
+    QPushButton *m_outButton = nullptr;
+    QPushButton *m_exportButton = nullptr;
+};
