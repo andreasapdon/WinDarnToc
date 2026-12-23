@@ -31,7 +31,7 @@ public:
     QString cameraType() const override { return m_cameraType; }
     QString pipelineName() const override { return QStringLiteral("FFmpeg"); }
 
-    // No colour controls for ProRes: the preview is shown as recorded.
+    // No Rec.709 or LUT switch for ProRes: apart from exposure, the preview is shown as recorded.
     bool canPreviewRec709() const override { return false; }
     bool hasLUT() const override { return false; }
     QString lutMode() const override { return {}; }

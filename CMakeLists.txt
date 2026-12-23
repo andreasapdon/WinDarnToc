@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
-project(DarnToc VERSION 1.6.2 LANGUAGES C CXX)
+project(DarnToc VERSION 1.7.0 LANGUAGES C CXX)
+
+# As shown to people: 1.7, not 1.7.0. (The project version keeps three parts for the Windows resource.)
+string(REGEX REPLACE "\\.0$" "" DARNTOC_VERSION "${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -105,7 +108,7 @@ qt_add_resources(DarnToc "translations"
 target_include_directories(DarnToc PRIVATE src "${BRAW_GEN_DIR}" "${BRAW_SDK_DIR}/Include" "${FFMPEG_DIR}/include")
 target_compile_definitions(DarnToc PRIVATE
     UNICODE _UNICODE NOMINMAX
-    DARNTOC_VERSION="${PROJECT_VERSION}"
+    DARNTOC_VERSION="${DARNTOC_VERSION}"
     BRAW_SDK_LIB_DIR="${BRAW_LIB_DIR}"
     BRAW_SDK_VERSION="${BRAW_SDK_VERSION}")
 target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut32 version dbghelp
@@ -113,7 +116,7 @@ target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut3
     "${FFMPEG_DIR}/lib/swresample.lib" "${FFMPEG_DIR}/lib/swscale.lib")
 
 # The SDK's runtime DLLs go next to DarnToc.exe, where its loader looks first.
-message(STATUS "Building DarnToc ${PROJECT_VERSION} for ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}; Blackmagic RAW libraries from ${BRAW_LIB_DIR}")
+message(STATUS "Building DarnToc ${DARNTOC_VERSION} for ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}; Blackmagic RAW libraries from ${BRAW_LIB_DIR}")
 file(GLOB BRAW_RUNTIME_DLLS "${BRAW_LIB_DIR}/*.dll" "${FFMPEG_DIR}/bin/*.dll")
 add_custom_command(TARGET DarnToc POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BRAW_RUNTIME_DLLS} "$<TARGET_FILE_DIR:DarnToc>"

@@ -43,6 +43,7 @@
 #include <QRegularExpression>
 #include <QPushButton>
 #include <QSettings>
+#include <QSlider>
 #include <QStatusBar>
 #include <QThreadPool>
 #include <QToolButton>
@@ -212,12 +213,17 @@ void MainWindow::buildUi()
         m_previewScale = PreviewScale(i);
         requestFrame(m_currentFrame);
     });
+    m_exposureButton = new QPushButton(central);
+    m_exposureButton->setAccessibleName(tr("Preview exposure"));
+    m_exposureButton->setToolTip(tr("Brighten or darken the preview, for very dark or bright clips. Exported files are not changed."));
+    buildExposurePopup();
     m_exportButton = new QPushButton(tr("Export Trim…"), central);
     m_exportButton->setDefault(true);
     m_exportButton->setToolTip(tr("Save frames In to Out as a new lossless clip (Ctrl+E)"));
     connect(m_exportButton, &QPushButton::clicked, this, &MainWindow::presentExportDialog);
     controls->addWidget(m_lutBox);
     controls->addWidget(m_rec709Box);
+    controls->addWidget(m_exposureButton);
     controls->addWidget(new QLabel(tr("Preview"), central));
     controls->addWidget(m_scaleCombo);
     controls->addWidget(m_exportButton);
@@ -338,6 +344,9 @@ void MainWindow::install(std::shared_ptr<Clip> clip)
     m_inFrame = 0;
     m_outFrame = lastFrame();
     m_awaitingFirstFrame = true;
+    m_exposureSettle.stop();
+    m_exposurePopup->hide();
+    showPreviewExposure();   // back to 0 for each clip opened
     m_preview->setImage(QImage());
     m_timeline->setClip(frameCount(), clip->frameRate(), clip->hasAudio());
     m_timeline->setPositions(0, m_inFrame, m_outFrame);
@@ -379,6 +388,7 @@ void MainWindow::updateControls()
     m_infoButton->setEnabled(hasClip);
     m_addQueueButton->setEnabled(hasClip);
     m_scaleCombo->setEnabled(hasClip);
+    m_exposureButton->setEnabled(hasClip);
     if (m_queuePanel)
         m_queuePanel->setItems(m_queue, m_clip ? m_clip->path() : QString(), hasClip, !m_exporter->isRunning());
     // Clips with a LUT get a LUT switch; others get Rec.709 (if the SDK can convert them).
@@ -658,6 +668,110 @@ void MainWindow::applyPreviewLook()
     generateThumbnails();
 }
 
+namespace {
+/// Remembers when it closed: pressing the sun button closes it first, and that press shouldn't reopen it.
+class ExposurePopup : public QFrame
+{
+public:
+    explicit ExposurePopup(QWidget *parent) : QFrame(parent, Qt::Popup) {}
+    bool justClosed() const { return m_closed.isValid() && m_closed.elapsed() < 150; }
+
+protected:
+    void hideEvent(QHideEvent *event) override
+    {
+        m_closed.start();
+        QFrame::hideEvent(event);
+    }
+
+private:
+    QElapsedTimer m_closed;
+};
+}
+
+/// The slider under the sun button. Only the preview changes.
+void MainWindow::buildExposurePopup()
+{
+    auto *popup = new ExposurePopup(this);
+    m_exposurePopup = popup;
+    m_exposurePopup->setFrameShape(QFrame::StyledPanel);
+    auto *layout = new QVBoxLayout(m_exposurePopup);
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel(tr("Preview exposure"), m_exposurePopup));
+    top->addStretch(1);
+    m_exposureValue = new QLabel(m_exposurePopup);
+    top->addWidget(m_exposureValue);
+    layout->addLayout(top);
+
+    auto *row = new QHBoxLayout();
+    m_exposureSlider = new QSlider(Qt::Horizontal, m_exposurePopup);
+    m_exposureSlider->setRange(-kMaxExposure * 10, kMaxExposure * 10);
+    m_exposureSlider->setPageStep(10);
+    m_exposureSlider->setTickInterval(10);
+    m_exposureSlider->setTickPosition(QSlider::TicksBelow);
+    m_exposureSlider->setMinimumWidth(240);
+    m_exposureSlider->setAccessibleName(tr("Preview exposure"));
+    m_exposureReset = new QPushButton(tr("Reset"), m_exposurePopup);
+    m_exposureReset->setAutoDefault(false);
+    row->addWidget(m_exposureSlider, 1);
+    row->addWidget(m_exposureReset);
+    layout->addLayout(row);
+    layout->addWidget(new QLabel(tr("Exported files are not changed."), m_exposurePopup));
+
+    // The filmstrip follows once the slider is let go, or shortly after a click or key press.
+    m_exposureSettle.setSingleShot(true);
+    m_exposureSettle.setInterval(300);
+    connect(&m_exposureSettle, &QTimer::timeout, this, &MainWindow::previewExposureSettled);
+    connect(m_exposureSlider, &QSlider::valueChanged, this, [this](int tenths) {
+        setPreviewExposure(tenths / 10.0f);
+        if (!m_exposureSlider->isSliderDown())
+            m_exposureSettle.start();
+    });
+    connect(m_exposureSlider, &QSlider::sliderReleased, this, [this] { m_exposureSettle.start(); });
+    connect(m_exposureReset, &QPushButton::clicked, this, [this] { m_exposureSlider->setValue(0); });
+    connect(m_exposureButton, &QPushButton::pressed, this, [this, popup] { m_exposureOpens = !popup->justClosed(); });
+    connect(m_exposureButton, &QPushButton::clicked, this, [this] {
+        if (!m_exposureOpens)
+            return;
+        m_exposurePopup->adjustSize();
+        const QPoint corner = m_exposureButton->mapToGlobal(QPoint(m_exposureButton->width(), 0));
+        m_exposurePopup->move(corner - QPoint(m_exposurePopup->width(), m_exposurePopup->height() + 4));
+        m_exposurePopup->show();
+        m_exposureSlider->setFocus();
+    });
+    showPreviewExposure();
+}
+
+void MainWindow::setPreviewExposure(float stops)
+{
+    if (!m_clip || m_clip->previewExposure() == stops)
+        return;
+    m_clip->setPreviewExposure(stops);
+    showPreviewExposure();
+    requestFrame(m_currentFrame);
+}
+
+/// Redraws the filmstrip at the exposure now set. Not done while the slider is moving.
+void MainWindow::previewExposureSettled()
+{
+    if (m_clip)
+        Log::info(QStringLiteral("Preview exposure: %1 stops").arg(double(m_clip->previewExposure()), 0, 'f', 1));
+    generateThumbnails(true);
+}
+
+void MainWindow::showPreviewExposure()
+{
+    const int tenths = m_clip ? qRound(m_clip->previewExposure() * 10) : 0;
+    const QString value = tenths == 0 ? QStringLiteral("0")
+                                      : QStringLiteral("%1%2").arg(tenths > 0 ? QStringLiteral("+") : QStringLiteral("−"))
+                                            .arg(std::abs(tenths) / 10.0, 0, 'f', 1);
+    m_exposureButton->setText(QStringLiteral("☀ %1").arg(value));
+    m_exposureButton->setStyleSheet(tenths == 0 ? QString() : QStringLiteral("color: #d97706;"));
+    m_exposureValue->setText(tr("%1 stops").arg(value));
+    m_exposureReset->setEnabled(tenths != 0);
+    const QSignalBlocker blocker(m_exposureSlider);
+    m_exposureSlider->setValue(tenths);
+}
+
 /// At most one decode in flight; the newest request wins.
 void MainWindow::requestFrame(int frame)
 {
@@ -707,11 +821,13 @@ void MainWindow::decodeNext()
 }
 
 /// Eighth-resolution frames spread across the clip, decoded one at a time in the background.
-void MainWindow::generateThumbnails()
+/// `keepingOld` leaves the current pictures up until each is replaced, so the strip doesn't blink.
+void MainWindow::generateThumbnails(bool keepingOld)
 {
     if (!m_clip || frameCount() <= 0)
         return;
-    m_timeline->setThumbnails(QVector<QImage>(kThumbnailCount));
+    if (!keepingOld)
+        m_timeline->setThumbnails(QVector<QImage>(kThumbnailCount));
     std::shared_ptr<Clip> clip = m_clip;
     std::shared_ptr<std::atomic<bool>> cancelled = m_backgroundCancel;
     // A new look regenerates them: tell any earlier run (same clip) to stop.

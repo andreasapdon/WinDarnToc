@@ -19,12 +19,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Andrew Rees"
             VALUE "FileDescription",  "DarnToc for Blackmagic RAW"
-            VALUE "FileVersion",      "@PROJECT_VERSION@"
+            VALUE "FileVersion",      "@DARNTOC_VERSION@"
             VALUE "InternalName",     "DarnToc"
             VALUE "LegalCopyright",   "© Andrew Rees. Blackmagic RAW SDK © Blackmagic Design Pty. Ltd."
             VALUE "OriginalFilename", "DarnToc.exe"
             VALUE "ProductName",      "DarnToc"
-            VALUE "ProductVersion",   "@PROJECT_VERSION@"
+            VALUE "ProductVersion",   "@DARNTOC_VERSION@"
         END
     END
     BLOCK "VarFileInfo"

@@ -356,6 +356,59 @@ void ProResClip::readFrameMetadata(quint64 frameIndex, std::function<void(QVaria
     completion({{QStringLiteral("timecode"), timecodeForFrame(frameIndex)}}, true);
 }
 
+// How a decoded frame's values relate to light. FFmpeg hands over ProRes RAW still log-encoded (Apple Log,
+// measured against AVFoundation's linear decode of an iPhone 17 Pro clip), without labelling it.
+enum class Curve { Display, Linear, AppleLog };
+
+static double toLinear(double v, Curve curve)
+{
+    switch (curve) {
+    case Curve::Linear: return v;
+    case Curve::AppleLog:   // Apple Log Profile White Paper
+        return v >= 0.20855 ? std::exp2((v - 0.69336945) / 0.08550479) - 0.00964052
+                            : std::sqrt(std::max(v, 0.0) / 47.28711236) - 0.05641088;
+    case Curve::Display: break;
+    }
+    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+}
+
+static double fromLinear(double v, Curve curve)
+{
+    switch (curve) {
+    case Curve::Linear: return v;
+    case Curve::AppleLog:
+        if (v >= 0.01)
+            return 0.08550479 * std::log2(v + 0.00964052) + 0.69336945;
+        return v > -0.05641088 ? 47.28711236 * (v + 0.05641088) * (v + 0.05641088) : 0.0;
+    case Curve::Display: break;
+    }
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
+}
+
+/// Brightens or darkens a decoded 16-bit frame by `stops`, in linear light, to 8 bits for display.
+static QImage exposed(const QImage &source, float stops, Curve curve)
+{
+    const double gain = std::exp2(double(stops));
+    std::vector<uchar> table(65536);
+    for (int i = 0; i < 65536; i++) {
+        const double v = fromLinear(toLinear(i / 65535.0, curve) * gain, curve);
+        table[size_t(i)] = uchar(std::lround(std::clamp(v, 0.0, 1.0) * 255));
+    }
+
+    QImage out(source.size(), QImage::Format_RGBA8888);
+    for (int y = 0; y < source.height(); y++) {
+        const auto *in = reinterpret_cast<const quint16 *>(source.constScanLine(y));
+        uchar *to = out.scanLine(y);
+        for (int x = 0; x < source.width(); x++, in += 4, to += 4) {
+            to[0] = table[in[0]];
+            to[1] = table[in[1]];
+            to[2] = table[in[2]];
+            to[3] = uchar(in[3] >> 8);
+        }
+    }
+    return out;
+}
+
 void ProResClip::decodeFrame(quint64 frameIndex, PreviewScale scale, std::function<void(QImage, QString)> completion)
 {
     QString error;
@@ -393,19 +446,23 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
         av_packet_unref(pkt);
     }
     if (sent && r >= 0) {
+        const float stops = previewExposure();   // 16-bit when adjusting, so brightened shadows don't band
         const int divisor = 1 << int(scale);
         const int w = std::max(frame->width / divisor, 2), h = std::max(frame->height / divisor, 2);
         d->sws = sws_getCachedContext(d->sws, frame->width, frame->height, AVPixelFormat(frame->format), w, h,
-                                      AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                      stops == 0 ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGBA64LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (d->sws) {
             const int space = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_ITU709 : int(frame->colorspace);
             const int *coeffs = sws_getCoefficients(space);
             const int srcRange = frame->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
             sws_setColorspaceDetails(d->sws, coeffs, srcRange, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-            image = QImage(w, h, QImage::Format_RGBA8888);
+            image = QImage(w, h, stops == 0 ? QImage::Format_RGBA8888 : QImage::Format_RGBA64);
             uint8_t *dst[4] = {image.bits(), nullptr, nullptr, nullptr};
             int dstStride[4] = {int(image.bytesPerLine()), 0, 0, 0};
             sws_scale(d->sws, frame->data, frame->linesize, 0, frame->height, dst, dstStride);
+            if (stops != 0)
+                image = exposed(image, stops, frame->color_trc == AVCOL_TRC_LINEAR ? Curve::Linear
+                                              : m_codecName.contains(QLatin1String("RAW")) ? Curve::AppleLog : Curve::Display);
             if (m_rotation != 0)
                 image = image.transformed(QTransform().rotate(m_rotation));
         }

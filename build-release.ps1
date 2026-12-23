@@ -21,7 +21,7 @@ $sdk = (Resolve-Path (Join-Path $root '..\BRAW-SDK')).Path
 $ffmpegRoot = @((Join-Path $root '..\FFmpeg'), (Join-Path $root '..\FFmpeg-8.1-for-DarnToc\FFmpeg')) |
               Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $ffmpegRoot) { throw 'FFmpeg not found. Unzip FFmpeg-8.1-for-DarnToc.zip into the Developer folder.' }
-$version = ([regex]::Match((Get-Content (Join-Path $root 'CMakeLists.txt') -Raw), 'project\(DarnToc VERSION ([\d.]+)')).Groups[1].Value
+$version = ([regex]::Match((Get-Content (Join-Path $root 'CMakeLists.txt') -Raw), 'project\(DarnToc VERSION ([\d.]+)')).Groups[1].Value -replace '^(\d+\.\d+)\.0$', '$1'   # 1.7.0 is shown as 1.7
 $cmake = Join-Path $QtRoot 'Tools\CMake\bin\cmake.exe'
 $ninja = Join-Path $QtRoot 'Tools\Ninja\ninja.exe'
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

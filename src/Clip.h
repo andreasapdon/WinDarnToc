@@ -8,6 +8,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -55,6 +56,9 @@ public:
     virtual QString rec709Description() const = 0;
     virtual PreviewLook previewLook() const = 0;
     virtual void setPreviewLook(PreviewLook look) = 0;
+    /// Extra exposure for decoded preview frames, in stops. Never affects trims.
+    float previewExposure() const { return m_previewExposure.load(); }
+    void setPreviewExposure(float stops) { m_previewExposure.store(stops); }
 
     virtual bool hasAudio() const = 0;
     virtual quint32 audioSampleRate() const = 0;
@@ -70,4 +74,7 @@ public:
     virtual QString timecodeForFrame(quint64 frameIndex) const = 0;
     virtual void decodeFrame(quint64 frameIndex, PreviewScale scale,
                              std::function<void(QImage image, QString error)> completion) = 0;
+
+private:
+    std::atomic<float> m_previewExposure{0};
 };

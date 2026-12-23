@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -202,6 +203,38 @@ void addFrameAttributes(IBlackmagicRawFrame *frame, QVariantMap &map)
     attributes->Release();
 }
 
+/// The frame's own processing settings (including any sidecar's) with `stops` added to the exposure,
+/// kept within the range the SDK allows. Null if the exposure can't be changed. Caller releases.
+IBlackmagicRawFrameProcessingAttributes *copyFrameAttributes(IBlackmagicRawFrame *frame, float stops)
+{
+    IBlackmagicRawFrameProcessingAttributes *attributes = nullptr;
+    if (FAILED(frame->CloneFrameProcessingAttributes(&attributes)) || attributes == nullptr)
+        return nullptr;
+
+    const auto exposure = blackmagicRawFrameProcessingAttributeExposure;
+    VARIANT value, low, high;
+    VariantInit(&value);
+    VariantInit(&low);
+    VariantInit(&high);
+    BOOL readOnly = FALSE;
+    bool ok = SUCCEEDED(attributes->GetFrameAttribute(exposure, &value)) && value.vt == VT_R4
+        && SUCCEEDED(attributes->GetFrameAttributeRange(exposure, &low, &high, &readOnly)) && !readOnly
+        && low.vt == VT_R4 && high.vt == VT_R4;
+    if (ok) {
+        value.fltVal = std::min(std::max(value.fltVal + stops, low.fltVal), high.fltVal);
+        ok = SUCCEEDED(attributes->SetFrameAttribute(exposure, &value));
+    }
+    VariantClear(&value);
+    VariantClear(&low);
+    VariantClear(&high);
+
+    if (!ok) {
+        attributes->Release();
+        return nullptr;
+    }
+    return attributes;
+}
+
 /// Picks the first allowed value of `attribute` containing one of `preferences` (case-insensitive,
 /// in preference order) and sets it. Returns the chosen name, or empty if none was set.
 QString setPreferredListValue(IBlackmagicRawClipProcessingAttributes *attributes,
@@ -266,6 +299,7 @@ struct DecodeRequest
     BlackmagicRawResolutionScale scale = blackmagicRawResolutionScaleQuarter;
     std::function<void(QImage, QString)> completion;
     IBlackmagicRawClipProcessingAttributes *clipAttributes = nullptr;   // optional override, owned
+    float exposure = 0;                                                 // extra stops for the preview
     std::function<void(QVariantMap, bool)> metadataCompletion;
     std::shared_ptr<FrameAttributesWait> wait;
 
@@ -336,13 +370,21 @@ public:
         }
 
         IBlackmagicRawJob *decodeJob = nullptr;
+        IBlackmagicRawFrameProcessingAttributes *frameAttributes = nullptr;   // null: the frame's own settings
+        if (SUCCEEDED(result) && request->exposure != 0) {
+            frameAttributes = copyFrameAttributes(frame, request->exposure);
+            if (frameAttributes == nullptr)
+                brawLog(QStringLiteral("preview exposure could not be applied to this frame"));
+        }
         if (SUCCEEDED(result)) result = frame->SetResolutionScale(request->scale);
         if (SUCCEEDED(result)) result = frame->SetResourceFormat(blackmagicRawResourceFormatRGBAU8);
-        if (SUCCEEDED(result)) result = frame->CreateJobDecodeAndProcessFrame(request->clipAttributes, nullptr, &decodeJob);
+        if (SUCCEEDED(result)) result = frame->CreateJobDecodeAndProcessFrame(request->clipAttributes, frameAttributes, &decodeJob);
         if (SUCCEEDED(result)) result = decodeJob->SetUserData(request);
         if (SUCCEEDED(result)) result = decodeJob->Submit();
         if (decodeJob != nullptr)
             decodeJob->Release();   // the SDK keeps its own reference while the job runs
+        if (frameAttributes != nullptr)
+            frameAttributes->Release();
 
         if (FAILED(result)) {
             request->completion(QImage(), hresultError(result, tr("Could not read or decode frame")));
@@ -850,6 +892,7 @@ void BrawClip::decodeFrame(quint64 frameIndex, PreviewScale scale, std::function
     request->scale = toSdkScale(scale);
     request->completion = completion;
     request->clipAttributes = attributes;
+    request->exposure = previewExposure();
 
     IBlackmagicRawJob *readJob = nullptr;
     HRESULT result = d->clip->CreateJobReadFrame(frameIndex, &readJob);

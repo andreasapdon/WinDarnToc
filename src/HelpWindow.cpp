@@ -78,6 +78,7 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         para(tr("Rec.709 shows log (Film) footage with normal contrast so it's easier to judge. It only affects the preview; exports keep the camera's original settings."))
         + para(tr("If a clip has a LUT built in, the switch is labelled LUT instead: turn it off to see the log image underneath. Exported files keep the LUT, so you can still turn it off in Resolve."))
         + para(tr("The 1/4 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution."))
+        + para(tr("The sun button brightens or darkens the preview by up to 5 stops, for clips too dark or bright to judge. It goes back to 0 for each clip you open. Exported files are not changed."))
         + para(tr("ProRes clips are shown as recorded, with no Rec.709 or LUT switch, so log footage (Apple Log, Blackmagic Film) looks flat in the preview. Exports are unaffected."))
         + para(tr("Press M to mute or unmute playback sound.")));
 

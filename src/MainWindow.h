@@ -21,12 +21,14 @@ class ExportProgressDialog;
 class Exporter;
 class QAction;
 class QDockWidget;
+class QFrame;
 class QueuePanel;
 class PreviewWidget;
 class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QSlider;
 class QToolButton;
 class TimelineWidget;
 
@@ -82,9 +84,13 @@ private:
 
     // Preview
     void applyPreviewLook();
+    void buildExposurePopup();
+    void setPreviewExposure(float stops);
+    void previewExposureSettled();
+    void showPreviewExposure();
     void requestFrame(int frame);
     void decodeNext();
-    void generateThumbnails();
+    void generateThumbnails(bool keepingOld = false);
     void generateWaveform();
 
     QString timecode(int frame);
@@ -140,6 +146,7 @@ private:
     std::shared_ptr<std::atomic<bool>> m_backgroundCancel;   // thumbnails + waveform for the open clip
 
     // Playback
+    static constexpr int kMaxExposure = 5;   // stops either way
     static constexpr int kThumbnailCount = 16;
     static constexpr int kWaveformBins = 4000;
     static constexpr double kMaxShuttleSpeed = 8.0;
@@ -174,6 +181,13 @@ private:
     QCheckBox *m_rec709Box = nullptr;
     QCheckBox *m_lutBox = nullptr;
     QComboBox *m_scaleCombo = nullptr;
+    QPushButton *m_exposureButton = nullptr;
+    QFrame *m_exposurePopup = nullptr;
+    QSlider *m_exposureSlider = nullptr;   // tenths of a stop
+    QLabel *m_exposureValue = nullptr;
+    QPushButton *m_exposureReset = nullptr;
+    QTimer m_exposureSettle;
+    bool m_exposureOpens = true;           // false when the press just closed the popup
     QPushButton *m_infoButton = nullptr;
     QToolButton *m_goInButton = nullptr;
     QToolButton *m_backButton = nullptr;
