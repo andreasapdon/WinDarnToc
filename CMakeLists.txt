@@ -114,7 +114,7 @@ target_compile_definitions(DarnToc PRIVATE
     DARNTOC_VERSION="${DARNTOC_VERSION}"
     BRAW_SDK_LIB_DIR="${BRAW_LIB_DIR}"
     BRAW_SDK_VERSION="${BRAW_SDK_VERSION}")
-target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut32 version dbghelp
+target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut32 version dbghelp dwmapi
     "${FFMPEG_DIR}/lib/avcodec.lib" "${FFMPEG_DIR}/lib/avformat.lib" "${FFMPEG_DIR}/lib/avutil.lib"
     "${FFMPEG_DIR}/lib/swresample.lib" "${FFMPEG_DIR}/lib/swscale.lib")
 

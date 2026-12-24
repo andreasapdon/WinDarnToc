@@ -56,6 +56,9 @@
 #include <future>
 #include <tuple>
 
+#include <windows.h>
+#include <dwmapi.h>
+
 namespace {
 QString durationText(int frames, double fps)
 {
@@ -929,6 +932,18 @@ void MainWindow::applyPreviewLook(bool keepingOldThumbnails)
 
 // ---- Picture only, full screen ---------------------------------------------------------------
 
+/// Windows 11 rounds a window's corners and draws a thin line round it, even in full screen, where the
+/// desktop then shows at the edges. Windows 10 has neither and ignores this.
+static void setWindowEdges(QWidget *window, bool on)
+{
+    constexpr DWORD kCornerPreference = 33, kBorderColour = 34;   // DWMWA_…, in newer SDK headers only
+    const int corners = on ? 0 : 1;                               // default, do not round
+    const COLORREF border = on ? 0xFFFFFFFF : 0xFFFFFFFE;         // default, none
+    const HWND handle = reinterpret_cast<HWND>(window->winId());
+    DwmSetWindowAttribute(handle, kCornerPreference, &corners, sizeof corners);
+    DwmSetWindowAttribute(handle, kBorderColour, &border, sizeof border);
+}
+
 /// Only the picture, filmstrip and waveform, worked from the keyboard.
 void MainWindow::setFullView(bool on)
 {
@@ -957,6 +972,7 @@ void MainWindow::setFullView(bool on)
         colours.setColor(QPalette::Highlight, palette().color(QPalette::Highlight));
     centralWidget()->setPalette(colours);
 
+    setWindowEdges(this, !on);
     setWindowState(on ? m_statesBeforeFullView | Qt::WindowFullScreen : m_statesBeforeFullView & ~Qt::WindowFullScreen);
     setCursorHidden(on);
     setFocus();
