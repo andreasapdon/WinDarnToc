@@ -22,6 +22,8 @@ public:
     void setWaveform(const QVector<float> &peaks);
     /// Ranges already in the export queue for this clip (orange marks).
     void setQueuedRanges(const QVector<std::pair<int, int>> &ranges);
+    /// Only the filmstrip and waveform, and no mouse: for the picture-only view.
+    void setStripsOnly(bool on);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -50,6 +52,7 @@ private:
     int m_frameCount = 0;
     double m_frameRate = 0;
     bool m_hasAudio = false;
+    bool m_stripsOnly = false;
     int m_current = 0, m_in = 0, m_out = 0;
     QVector<QImage> m_thumbnails;
     QVector<float> m_waveform;

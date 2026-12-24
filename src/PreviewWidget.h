@@ -1,23 +1,36 @@
 #pragma once
 
 #include <QImage>
+#include <QTimer>
 #include <QWidget>
 
-/// Shows one frame, fitted to the widget with its aspect ratio kept, on black.
+class QLabel;
+
+/// Shows the current decoded frame, letterboxed on black, with a short note or the clip's info over it.
 class PreviewWidget : public QWidget
 {
     Q_OBJECT
 public:
     explicit PreviewWidget(QWidget *parent = nullptr);
-
     void setImage(const QImage &image);
     void setPlaceholder(const QString &text);
-    QSize sizeHint() const override { return {960, 540}; }
+
+    /// A short message near the top of the picture that goes away by itself.
+    void showNote(const QString &text);
+    void hideNote();
+    /// Clip Info in the top left corner, as HTML. Empty takes it away.
+    void setInfo(const QString &html);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void placeNote();
+
     QImage m_image;
     QString m_placeholder;
+    QLabel *m_note = nullptr;
+    QLabel *m_info = nullptr;
+    QTimer m_noteTimer;
 };

@@ -31,13 +31,17 @@ public:
     QString cameraType() const override { return m_cameraType; }
     QString pipelineName() const override { return QStringLiteral("FFmpeg"); }
 
-    // No Rec.709 or LUT switch for ProRes: apart from exposure, the preview is shown as recorded.
+    // A ProRes file carries no LUT and FFmpeg has no Rec.709 conversion for log, so apart from exposure
+    // the preview is shown as recorded unless the user picks a LUT of their own.
     bool canPreviewRec709() const override { return false; }
     bool hasLUT() const override { return false; }
     QString lutMode() const override { return {}; }
     QString rec709Description() const override { return {}; }
-    PreviewLook previewLook() const override { return PreviewLook::AsShot; }
-    void setPreviewLook(PreviewLook) override {}
+    PreviewLook previewLook() const override { return m_previewLook.load(); }
+    void setPreviewLook(PreviewLook look) override { m_previewLook.store(look); }
+    QString footageType() const override { return m_footageType; }
+    bool takesUserLUTs() const override { return !m_isRaw; }
+    bool setUserLUT(std::shared_ptr<const LutCube> cube) override;
 
     bool hasAudio() const override { return m_hasAudio; }
     quint32 audioSampleRate() const override { return m_audioSampleRate; }
@@ -73,6 +77,12 @@ private:
     quint32 m_width = 0, m_height = 0;
     QString m_cameraType;
     QString m_codecName;
+    QString m_footageType = QStringLiteral("ProRes");
+    bool m_isRaw = false;
+    bool m_isAppleLog = false;   // recorded with Apple Log's curve (Apple Log or Apple Log 2)
+    std::atomic<PreviewLook> m_previewLook{PreviewLook::AsShot};
+    std::mutex m_lutLock;
+    std::shared_ptr<const LutCube> m_userLUT;
     QVariantMap m_metadata;
     int m_rotation = 0;   // degrees clockwise to display upright
 

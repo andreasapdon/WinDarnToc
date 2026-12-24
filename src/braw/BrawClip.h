@@ -33,6 +33,10 @@ public:
 
     bool canPreviewRec709() const override { return m_canPreviewRec709; }
     bool hasLUT() const override { return m_hasLUT; }
+    QString lutTitle() const override { return m_lutTitle; }
+    QString footageType() const override { return m_footageType; }
+    bool takesUserLUTs() const override { return true; }
+    bool setUserLUT(std::shared_ptr<const LutCube> cube) override;
     QString lutMode() const override { return m_lutMode; }
     QString rec709Description() const override { return m_rec709Description; }
     PreviewLook previewLook() const override { return m_previewLook.load(); }
@@ -74,6 +78,7 @@ private:
     BrawClip();
     bool init(const QString &path, QString *error);
     void prepareLUTAttributes();
+    void readFootageType();
     void prepareRec709Attributes();
     void prepareAudio();
     void *copyFrameAttributesAtFrame(quint64 frameIndex);
@@ -90,6 +95,8 @@ private:
     bool m_canPreviewRec709 = false;
     bool m_hasLUT = false;
     QString m_lutMode;
+    QString m_lutTitle;
+    QString m_footageType = QStringLiteral("Blackmagic RAW");
     QString m_rec709Description;
     std::atomic<PreviewLook> m_previewLook{PreviewLook::AsShot};
 

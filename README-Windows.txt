@@ -18,7 +18,7 @@ Which zip?
 
 Help and problems
 -----------------
-Press F1 in DarnToc for the guide. If something goes wrong, choose Help → Send Error Report…
+Press H (or F1) in DarnToc for the guide. If something goes wrong, choose Help → Send Error Report…
 It makes a report file and an email to app.support@andrewrees.com.au.
 
 Languages: English, Cymraeg, Español, 日本語 (View → Language).

@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "AudioPlayer.h"
+#include "ClipInfo.h"
 #include "Diagnostics.h"
 #include "Dialogs.h"
 #include "FileDates.h"
@@ -17,9 +18,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
-#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -35,6 +36,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
@@ -52,6 +54,7 @@
 
 #include <algorithm>
 #include <future>
+#include <tuple>
 
 namespace {
 QString durationText(int frames, double fps)
@@ -137,7 +140,16 @@ void MainWindow::buildUi()
     layout->setSpacing(8);
 
     // Top bar
-    auto *top = new QHBoxLayout();
+    // Bars are widgets of their own, so the picture-only view can hide them.
+    const auto addBar = [central, layout] {
+        auto *bar = new QWidget(central);
+        auto *row = new QHBoxLayout(bar);
+        row->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(bar);
+        return std::pair(bar, row);
+    };
+    QHBoxLayout *top = nullptr;
+    std::tie(m_topBar, top) = addBar();
     auto *openButton = new QPushButton(tr("Open…"), central);
     openButton->setToolTip(tr("Open a .braw or ProRes .mov clip (Ctrl+O). You can also drag one onto the window."));
     connect(openButton, &QPushButton::clicked, this, &MainWindow::presentOpenDialog);
@@ -156,7 +168,6 @@ void MainWindow::buildUi()
     top->addWidget(m_infoButton);
     top->addWidget(m_addQueueButton);
     top->addWidget(m_queueButton);
-    layout->addLayout(top);
 
     m_preview = new PreviewWidget(central);
     m_preview->setPlaceholder(tr("Open a Blackmagic RAW or ProRes clip (Ctrl+O), or drop one here."));
@@ -169,7 +180,8 @@ void MainWindow::buildUi()
     layout->addWidget(m_timeline);
 
     // Transport and actions
-    auto *controls = new QHBoxLayout();
+    QHBoxLayout *controls = nullptr;
+    std::tie(m_controlsBar, controls) = addBar();
     controls->setSpacing(10);
     m_goInButton = makeTransportButton(QStyle::SP_MediaSkipBackward, tr("Jump to the In point (Up)"));
     m_backButton = makeTransportButton(QStyle::SP_MediaSeekBackward, tr("Back one frame (Left). Shift+Left goes back 10."));
@@ -198,39 +210,41 @@ void MainWindow::buildUi()
     controls->addWidget(m_outButton);
     controls->addStretch(1);
 
-    m_lutBox = new QCheckBox(tr("LUT"), central);
-    m_lutBox->setChecked(true);
-    m_lutBox->setToolTip(tr("This clip has a LUT built in. Turn it off to see the log image underneath. Exported files are not changed."));
-    connect(m_lutBox, &QCheckBox::toggled, this, &MainWindow::applyPreviewLook);
-    m_rec709Box = new QCheckBox(tr("Rec.709"), central);
-    m_rec709Box->setChecked(true);
-    connect(m_rec709Box, &QCheckBox::toggled, this, &MainWindow::applyPreviewLook);
+    m_lookButton = new QPushButton(central);
+    m_lookButton->setAccessibleName(tr("Preview LUT"));
+    m_lookButton->setAutoDefault(false);
+    m_lookMenu = new QMenu(m_lookButton);
+    m_lookMenu->setToolTipsVisible(true);
+    connect(m_lookMenu, &QMenu::aboutToShow, this, &MainWindow::buildLookMenu);
+    m_lookButton->setMenu(m_lookMenu);
     m_scaleCombo = new QComboBox(central);
     m_scaleCombo->addItems({tr("Full"), QStringLiteral("1/2"), QStringLiteral("1/4"), QStringLiteral("1/8")});
-    m_scaleCombo->setCurrentIndex(int(PreviewScale::Quarter));
+    m_previewScale = PreviewScale(qBound(int(PreviewScale::Full),
+        QSettings().value(QStringLiteral("preview/scale"), int(PreviewScale::Half)).toInt(), int(PreviewScale::Eighth)));
+    m_scaleCombo->setCurrentIndex(int(m_previewScale));
     m_scaleCombo->setToolTip(tr("Preview resolution. Lower is faster; exports are always full quality."));
     connect(m_scaleCombo, &QComboBox::currentIndexChanged, this, [this](int i) {
         m_previewScale = PreviewScale(i);
+        QSettings().setValue(QStringLiteral("preview/scale"), i);
         requestFrame(m_currentFrame);
     });
     m_exposureButton = new QPushButton(central);
     m_exposureButton->setAccessibleName(tr("Preview exposure"));
-    m_exposureButton->setToolTip(tr("Brighten or darken the preview, for very dark or bright clips. Exported files are not changed."));
+    m_exposureButton->setToolTip(tr("Brighten or darken the preview (U / N), for very dark or bright clips. Exported files are not changed."));
     buildExposurePopup();
     m_exportButton = new QPushButton(tr("Export Trim…"), central);
     m_exportButton->setDefault(true);
     m_exportButton->setToolTip(tr("Save frames In to Out as a new lossless clip (Ctrl+E)"));
     connect(m_exportButton, &QPushButton::clicked, this, &MainWindow::presentExportDialog);
-    controls->addWidget(m_lutBox);
-    controls->addWidget(m_rec709Box);
+    controls->addWidget(m_lookButton);
     controls->addWidget(m_exposureButton);
     controls->addWidget(new QLabel(tr("Preview"), central));
     controls->addWidget(m_scaleCombo);
     controls->addWidget(m_exportButton);
-    layout->addLayout(controls);
 
     // Readouts
-    auto *readouts = new QHBoxLayout();
+    QHBoxLayout *readouts = nullptr;
+    std::tie(m_readoutsBar, readouts) = addBar();
     QFont mono(QStringLiteral("Consolas"));
     mono.setStyleHint(QFont::Monospace);
     m_positionLabel = new QPushButton(central);
@@ -257,14 +271,16 @@ void MainWindow::buildUi()
     readouts->addWidget(m_outLabel);
     readouts->addStretch(1);
     readouts->addWidget(m_durationLabel);
-    layout->addLayout(readouts);
 
     // Nothing but the window takes the keyboard, so Space, J/K/L and the arrows always reach it.
     for (QWidget *w : central->findChildren<QWidget *>())
         w->setFocusPolicy(Qt::NoFocus);
 
     setCentralWidget(central);
-
+    central->setMouseTracking(true);     // moving the mouse brings the pointer back in the picture-only view
+    m_preview->setMouseTracking(true);
+    central->installEventFilter(this);
+    m_preview->installEventFilter(this);
 
     const QString sdk = BrawClip::sdkVersion();
     statusBar()->showMessage(sdk.isEmpty() ? tr("Blackmagic RAW SDK not found")
@@ -369,7 +385,11 @@ void MainWindow::install(std::shared_ptr<Clip> clip)
     else
         statusBar()->showMessage(tr("ProRes · decoded with FFmpeg"));
 
-    applyPreviewLook();   // also decodes frame 0 and the filmstrip
+    m_userLutInClip.clear();
+    m_look = lookFor(*clip);
+    m_infoClip = {};
+    applyPreviewLook(false);   // also decodes frame 0 and the filmstrip
+    refreshFloatingInfo();
     generateWaveform();
     queueChanged();
 }
@@ -391,12 +411,9 @@ void MainWindow::updateControls()
     m_exposureButton->setEnabled(hasClip);
     if (m_queuePanel)
         m_queuePanel->setItems(m_queue, m_clip ? m_clip->path() : QString(), hasClip, !m_exporter->isRunning());
-    // Clips with a LUT get a LUT switch; others get Rec.709 (if the SDK can convert them).
-    m_lutBox->setVisible(hasClip && m_clip->hasLUT());
-    m_rec709Box->setVisible(hasClip && !m_clip->hasLUT() && m_clip->canPreviewRec709());
-    if (hasClip && m_clip->canPreviewRec709())
-        m_rec709Box->setToolTip(tr("Show the preview as %1 so log footage looks normal. Exported files are not changed.")
-                                    .arg(m_clip->rec709Description()));
+    updateLookButton();
+    if (m_fullViewAction)
+        m_fullViewAction->setEnabled(hasClip && !busy);
     m_playButton->setIcon(style()->standardIcon(isPlaying() ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
     m_playButton->setToolTip(isPlaying() ? tr("Pause (Space)") : tr("Play from here to the Out point (Space)"));
     updateLabels();
@@ -430,6 +447,7 @@ void MainWindow::seek(int frame)
     m_currentFrame = clamped;
     requestFrame(clamped);
     updateLabels();
+    refreshFloatingInfo();
 }
 
 void MainWindow::step(int delta)
@@ -564,6 +582,8 @@ void MainWindow::stopPlayback()
     if (m_audio)
         m_audio->stop();
     updateControls();
+    if (decodeScale() != m_previewScale)
+        requestFrame(m_currentFrame);   // a still picture is sharper in the picture-only view
 }
 
 void MainWindow::setMuted(bool muted)
@@ -590,6 +610,9 @@ void MainWindow::endSlowShuttle()
 
 void MainWindow::keyReleaseEvent(QKeyEvent *event)
 {
+    // Letting go of either Ctrl or I hides the info.
+    if (m_floatingInfo && !event->isAutoRepeat() && (event->key() == Qt::Key_I || event->key() == Qt::Key_Control))
+        setFloatingInfo(false);
     if (event->isAutoRepeat()) {
         event->accept();
         return;
@@ -608,6 +631,20 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
 {
     const Qt::KeyboardModifiers mods = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
     const bool shift = event->modifiers() & Qt::ShiftModifier;
+    const bool once = !event->isAutoRepeat();
+    // Help, with or without a clip, though not in the picture-only view, where it would cover the picture.
+    if (event->key() == Qt::Key_H && mods == Qt::NoModifier) {
+        if (once && !m_fullView)
+            HelpWindow::showHelp(this);
+        return;
+    }
+    if (m_fullView) {
+        setCursorHidden(true);
+        if (event->key() == Qt::Key_I && mods == Qt::ControlModifier) {
+            setFloatingInfo(true);
+            return;
+        }
+    }
     if (!m_clip || m_exporter->isRunning() || mods != Qt::NoModifier) {
         QMainWindow::keyPressEvent(event);
         return;
@@ -643,10 +680,32 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
     case Qt::Key_Down:  goToOut(); return;
     case Qt::Key_Home:  stopPlayback(); seek(0); return;
     case Qt::Key_End:   stopPlayback(); seek(lastFrame()); return;
-    case Qt::Key_I:     setIn(); return;
-    case Qt::Key_O:     setOut(); return;
-    case Qt::Key_M:     if (m_clip->hasAudio()) setMuted(!m_muted); return;
-    case Qt::Key_A:     addCurrentRangeToQueue(); return;
+    case Qt::Key_I:     if (once) { setIn(); showViewerNote(tr("Set In")); } return;
+    case Qt::Key_O:     if (once) { setOut(); showViewerNote(tr("Set Out")); } return;
+    case Qt::Key_M:
+        if (once && m_clip->hasAudio()) {
+            setMuted(!m_muted);
+            showViewerNote(m_muted ? tr("Muted") : tr("Sound on"));
+        }
+        return;
+    case Qt::Key_A:     if (once) { addCurrentRangeToQueue(); showViewerNote(tr("Added to queue")); } return;
+    case Qt::Key_F:     if (once) setFullView(!m_fullView); return;
+    case Qt::Key_D:     if (once) toggleLook(); return;
+    case Qt::Key_C:     if (once) flipLook(); return;
+    case Qt::Key_U:
+    case Qt::Key_N:
+        // Held down, a step every 0.15 s rather than at the keyboard's repeat rate.
+        if (once || !m_lastNudge.isValid() || m_lastNudge.elapsed() > 150) {
+            m_lastNudge.start();
+            nudgePreviewExposure(key == Qt::Key_U);
+        }
+        return;
+    case Qt::Key_Escape:
+        if (m_fullView) {
+            if (once) setFullView(false);
+            return;
+        }
+        break;
     default: break;
     }
     QMainWindow::keyPressEvent(event);
@@ -654,19 +713,349 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
 
 // ---- Preview ---------------------------------------------------------------------------------
 
-void MainWindow::applyPreviewLook()
+/// LUT menu, made afresh each time it opens.
+void MainWindow::buildLookMenu()
+{
+    const auto plain = [](QString text) { return text.replace(QLatin1Char('&'), QLatin1String("&&")); };
+    m_lookMenu->clear();
+    if (m_clip) {
+        const auto addChoice = [&](const QString &text, const LookChoice &choice) {
+            QAction *action = m_lookMenu->addAction(plain(text), this, [this, choice] { chooseLook(choice); });
+            action->setCheckable(true);
+            action->setChecked(m_lookOn && m_look == choice);
+        };
+        QAction *off = m_lookMenu->addAction(tr("Off"), this, &MainWindow::turnLookOff);
+        off->setCheckable(true);
+        off->setChecked(!m_lookOn || !m_look);
+        if (m_clip->hasLUT()) {
+            const LookChoice own{LookChoice::Kind::ClipLut, {}};
+            addChoice(tr("From the clip: %1").arg(lookName(own)), own);
+        }
+        if (m_clip->canPreviewRec709())
+            addChoice(tr("Rec.709"), {LookChoice::Kind::Rec709, {}});
+        m_lookMenu->addSeparator();
+        if (!m_clip->takesUserLUTs()) {
+            m_lookMenu->addAction(tr("Your own LUTs can't be used on ProRes RAW"))->setEnabled(false);
+            m_lookMenu->addSeparator();
+        } else if (!m_luts.names().isEmpty()) {
+            m_lookMenu->addAction(plain(tr("Your LUTs, for %1 clips").arg(m_clip->footageType())))->setEnabled(false);
+            for (const QString &name : m_luts.names())
+                addChoice(name, LookChoice::user(name));
+            m_lookMenu->addSeparator();
+        }
+    }
+    m_lookMenu->addAction(tr("Add LUT…"), this, &MainWindow::addLUTs);
+    if (!m_luts.names().isEmpty()) {
+        QMenu *remove = m_lookMenu->addMenu(tr("Remove LUT"));
+        for (const QString &name : m_luts.names())
+            remove->addAction(plain(name), this, [this, name] { removeLUT(name); });
+    }
+}
+
+void MainWindow::updateLookButton()
+{
+    m_lookButton->setEnabled(m_clip != nullptr);
+    m_lookButton->setText(!m_lookOn || !m_look ? tr("LUT Off")
+                          : m_look->kind == LookChoice::Kind::Rec709 ? tr("Rec.709") : tr("LUT"));
+    const QString what = tr("Show the preview through a LUT (D turns it off and on, C flips between the last two). Exported files are not changed.");
+    m_lookButton->setToolTip(m_look ? lookName(*m_look) + QLatin1Char('\n') + what : what);
+}
+
+QString MainWindow::lookName(const LookChoice &look) const
+{
+    switch (look.kind) {
+    case LookChoice::Kind::ClipLut: return m_clip && !m_clip->lutTitle().isEmpty() ? m_clip->lutTitle() : tr("The clip's LUT");
+    case LookChoice::Kind::Rec709:  return tr("Rec.709");
+    case LookChoice::Kind::User:    break;
+    }
+    return look.name;
+}
+
+bool MainWindow::isUsable(const LookChoice &choice, const Clip &clip) const
+{
+    switch (choice.kind) {
+    case LookChoice::Kind::ClipLut: return clip.hasLUT();
+    case LookChoice::Kind::Rec709:  return clip.canPreviewRec709();
+    case LookChoice::Kind::User:    break;
+    }
+    return clip.takesUserLUTs() && m_luts.names().contains(choice.name);
+}
+
+/// The clip's own LUT, otherwise Rec.709 if the SDK can convert it.
+std::optional<LookChoice> MainWindow::ownLook(const Clip &clip)
+{
+    if (clip.hasLUT())
+        return LookChoice{LookChoice::Kind::ClipLut, {}};
+    if (clip.canPreviewRec709())
+        return LookChoice{LookChoice::Kind::Rec709, {}};
+    return std::nullopt;
+}
+
+/// The remembered choice for this kind of footage if this clip can use it, otherwise its own look.
+std::optional<LookChoice> MainWindow::lookFor(const Clip &clip) const
+{
+    const auto choice = LutLibrary::choice(LutLibrary::Slot::Current, clip.footageType());
+    return choice && isUsable(*choice, clip) ? choice : ownLook(clip);
+}
+
+/// Remembered for every clip of the same kind of footage.
+void MainWindow::chooseLook(const LookChoice &choice)
 {
     if (!m_clip)
         return;
-    PreviewLook look = PreviewLook::AsShot;
-    if (m_clip->hasLUT())
-        look = m_lutBox->isChecked() ? PreviewLook::AsShot : PreviewLook::NoLUT;
-    else if (m_rec709Box->isChecked() && m_clip->canPreviewRec709())
-        look = PreviewLook::Rec709;
-    m_clip->setPreviewLook(look);
-    requestFrame(m_currentFrame);
-    generateThumbnails();
+    const QString footage = m_clip->footageType();
+    if (m_look && *m_look != choice)
+        LutLibrary::remember(*m_look, LutLibrary::Slot::Previous, footage);
+    LutLibrary::remember(choice, LutLibrary::Slot::Current, footage);
+    Log::info(QStringLiteral("Preview look for %1: %2").arg(footage, choice.stored()));
+    m_look = choice;
+    m_lookOn = true;
+    applyPreviewLook(true);
 }
+
+void MainWindow::turnLookOff()
+{
+    if (!m_lookOn)
+        return;
+    m_lookOn = false;
+    applyPreviewLook(true);
+}
+
+/// D key: the chosen look off and on.
+void MainWindow::toggleLook()
+{
+    if (!m_clip)
+        return;
+    if (!m_look) {
+        showViewerNote(m_clip->takesUserLUTs() ? tr("No LUT chosen for this clip") : tr("This clip has no LUT"));
+        return;
+    }
+    m_lookOn = !m_lookOn;
+    if (m_look->kind == LookChoice::Kind::Rec709)
+        showViewerNote(m_lookOn ? tr("Rec.709 on") : tr("Rec.709 off"));
+    else
+        showViewerNote(m_lookOn ? tr("LUT on") + QStringLiteral("  ·  ") + lookName(*m_look) : tr("LUT off"));
+    applyPreviewLook(true);
+}
+
+/// C key: back to the look chosen before this one, so pressing it again and again compares the two.
+void MainWindow::flipLook()
+{
+    if (!m_clip)
+        return;
+    const auto other = LutLibrary::choice(LutLibrary::Slot::Previous, m_clip->footageType());
+    if (!other || other == m_look || !isUsable(*other, *m_clip)) {
+        showViewerNote(m_clip->takesUserLUTs() ? tr("Choose another LUT first, to compare") : tr("This clip has no LUT"), true);
+        return;
+    }
+    chooseLook(*other);
+    if (m_look == other)   // if the LUT couldn't be used, the error says so
+        showViewerNote(lookName(*other), true);
+}
+
+void MainWindow::addLUTs()
+{
+    const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Choose .cube files. DarnToc keeps its own copies."),
+                                                            QString(), tr("LUTs (*.cube)"));
+    QStringList added;
+    for (const QString &path : paths) {
+        QString error;
+        const QString name = m_luts.add(path, &error);
+        if (name.isEmpty()) {
+            Log::warning(QStringLiteral("LUT %1 not added: %2").arg(QFileInfo(path).fileName(), error));
+            flashError(error);
+        } else {
+            added << name;
+        }
+    }
+    // Adding one LUT means wanting to see it; with several, the choice is the user's.
+    if (added.size() == 1 && m_clip && m_clip->takesUserLUTs())
+        chooseLook(LookChoice::user(added.first()));
+}
+
+void MainWindow::removeLUT(const QString &name)
+{
+    QString error;
+    if (!m_luts.remove(name, &error)) {
+        flashError(error);
+        return;
+    }
+    if (m_userLutInClip == name)
+        m_userLutInClip.clear();
+    if (m_clip && m_look == LookChoice::user(name)) {
+        m_look = lookFor(*m_clip);
+        applyPreviewLook(true);
+    }
+}
+
+void MainWindow::setLookOfClip()
+{
+    if (!m_lookOn || !m_look) {
+        m_clip->setPreviewLook(m_clip->hasLUT() ? PreviewLook::NoLUT : PreviewLook::AsShot);
+        return;
+    }
+    switch (m_look->kind) {
+    case LookChoice::Kind::ClipLut: m_clip->setPreviewLook(PreviewLook::LUT); return;
+    case LookChoice::Kind::Rec709:  m_clip->setPreviewLook(PreviewLook::Rec709); return;
+    case LookChoice::Kind::User:    break;
+    }
+    const QString name = m_look->name;
+    if (m_userLutInClip != name) {
+        QString error;
+        const std::shared_ptr<const LutCube> cube = m_luts.cube(name, &error);
+        if (!cube || !m_clip->setUserLUT(cube)) {
+            if (error.isEmpty())
+                error = tr("“%1” can't be used on this clip.").arg(name);
+            Log::error(QStringLiteral("LUT %1 not used: %2").arg(name, error));
+            flashError(error);
+            m_look = ownLook(*m_clip);
+            setLookOfClip();
+            return;
+        }
+        m_userLutInClip = name;
+    }
+    m_clip->setPreviewLook(PreviewLook::UserLUT);
+}
+
+void MainWindow::applyPreviewLook(bool keepingOldThumbnails)
+{
+    if (!m_clip)
+        return;
+    setLookOfClip();
+    updateLookButton();
+    requestFrame(m_currentFrame);
+    generateThumbnails(keepingOldThumbnails);
+}
+
+// ---- Picture only, full screen ---------------------------------------------------------------
+
+/// Only the picture, filmstrip and waveform, worked from the keyboard.
+void MainWindow::setFullView(bool on)
+{
+    if (on == m_fullView || (on && (!m_clip || m_exporter->isRunning())))
+        return;
+    m_preview->hideNote();
+    setFloatingInfo(false);
+    if (on) {
+        m_statesBeforeFullView = windowState() & ~Qt::WindowMinimized;
+        m_queueBeforeFullView = !m_queueDock->isHidden();
+        m_exposurePopup->hide();
+    }
+    m_fullView = on;
+
+    // The menu bar's shortcuts go with it: export and the queue panel need the normal window.
+    for (QWidget *w : std::initializer_list<QWidget *>{menuBar(), statusBar(), m_topBar, m_controlsBar, m_readoutsBar})
+        w->setVisible(!on);
+    m_queueDock->setVisible(!on && m_queueBeforeFullView);
+    m_timeline->setStripsOnly(on);
+    auto *layout = centralWidget()->layout();
+    layout->setContentsMargins(on ? QMargins(0, 0, 0, 0) : QMargins(10, 8, 10, 6));
+    layout->setSpacing(on ? 4 : 8);
+    QPalette colours = on ? QPalette(Qt::black) : QPalette();
+    centralWidget()->setAutoFillBackground(on);
+    if (on)
+        colours.setColor(QPalette::Highlight, palette().color(QPalette::Highlight));
+    centralWidget()->setPalette(colours);
+
+    setWindowState(on ? m_statesBeforeFullView | Qt::WindowFullScreen : m_statesBeforeFullView & ~Qt::WindowFullScreen);
+    setCursorHidden(on);
+    setFocus();
+    if (!isPlaying() && m_previewScale > PreviewScale::Half)
+        requestFrame(m_currentFrame);
+}
+
+/// Windows took the window out of full screen by itself: the view goes with it.
+void MainWindow::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && m_fullView && !isFullScreen())
+        QTimer::singleShot(0, this, [this] { if (m_fullView && !isFullScreen()) setFullView(false); });
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow())
+        setFloatingInfo(false);   // the key release will go to another window
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_cursorHidden && event->type() == QEvent::MouseMove
+        && (QCursor::pos() - m_cursorHiddenAt).manhattanLength() > 3)
+        setCursorHidden(false);
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::setCursorHidden(bool hidden)
+{
+    if (hidden)
+        m_cursorHiddenAt = QCursor::pos();
+    if (hidden == m_cursorHidden)
+        return;
+    m_cursorHidden = hidden;
+    if (hidden)
+        centralWidget()->setCursor(Qt::BlankCursor);
+    else
+        centralWidget()->unsetCursor();
+}
+
+/// A short message over the picture in the picture-only view, where the buttons that would normally
+/// show the change are hidden. `inBothViews` is for changes the buttons don't show either.
+void MainWindow::showViewerNote(const QString &text, bool inBothViews)
+{
+    if (m_fullView || inBothViews)
+        m_preview->showNote(text);
+    else
+        m_preview->hideNote();   // whatever it said is out of date now
+}
+
+/// Clip Info over the picture, while Ctrl+I is held.
+void MainWindow::setFloatingInfo(bool on)
+{
+    if (on == m_floatingInfo)
+        return;
+    m_floatingInfo = on;
+    if (on)
+        refreshFloatingInfo();
+    else
+        m_preview->setInfo(QString());
+}
+
+/// One read at a time, then again if the frame has changed since.
+void MainWindow::refreshFloatingInfo()
+{
+    if (!m_floatingInfo || !m_clip)
+        return;
+    if (m_infoInFlight) {
+        m_infoPending = true;
+        return;
+    }
+    if (m_infoClip.isEmpty())
+        m_infoClip = m_clip->clipMetadata();
+    m_infoInFlight = true;
+    m_infoPending = false;
+    std::shared_ptr<Clip> clip = m_clip;
+    const int frame = m_currentFrame;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, clip, frame] {
+        clip->readFrameMetadata(quint64(frame), [self, clip, frame](QVariantMap map, bool) {
+            QMetaObject::invokeMethod(qApp, [self, clip, frame, map] {
+                if (!self)
+                    return;
+                self->m_infoInFlight = false;
+                if (self->m_floatingInfo && self->m_clip == clip)
+                    self->m_preview->setInfo(ClipInfo::overlayHtml(QFileInfo(clip->path()).fileName(), self->m_infoClip,
+                                                                   tr("Frame %1  %2").arg(frame).arg(self->timecode(frame)), map));
+                if (self->m_infoPending)
+                    self->refreshFloatingInfo();
+            }, Qt::QueuedConnection);
+        });
+    });
+}
+
+/// The chosen size, except that a still picture in the picture-only view is never below half.
+PreviewScale MainWindow::decodeScale() const
+{
+    return m_fullView && !isPlaying() && m_previewScale > PreviewScale::Half ? PreviewScale::Half : m_previewScale;
+}
+
+// ---- Exposure --------------------------------------------------------------------------------
 
 namespace {
 /// Remembers when it closed: pressing the sun button closes it first, and that press shouldn't reopen it.
@@ -750,6 +1139,17 @@ void MainWindow::setPreviewExposure(float stops)
     requestFrame(m_currentFrame);
 }
 
+/// U and N keys: half a stop. The filmstrip follows once the key has been left alone for a moment.
+void MainWindow::nudgePreviewExposure(bool up)
+{
+    if (!m_clip)
+        return;
+    const int tenths = qRound(m_clip->previewExposure() * 10) + (up ? 5 : -5);
+    setPreviewExposure(float(qBound(-kMaxExposure * 10, tenths, kMaxExposure * 10)) / 10.0f);
+    showViewerNote(m_exposureValue->text());
+    m_exposureSettle.start();
+}
+
 /// Redraws the filmstrip at the exposure now set. Not done while the slider is moving.
 void MainWindow::previewExposureSettled()
 {
@@ -789,7 +1189,7 @@ void MainWindow::decodeNext()
     m_isDecoding = true;
 
     std::shared_ptr<Clip> clip = m_clip;
-    const PreviewScale scale = m_previewScale;
+    const PreviewScale scale = decodeScale();
     QPointer<MainWindow> self(this);
     auto timer = std::make_shared<QElapsedTimer>();
     timer->start();
@@ -1051,6 +1451,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         m_exporter->cancel();
     }
     stopPlayback();
+    setFullView(false);   // so the normal window's place and queue are what's remembered
     QSettings settings;
     settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("window/queueVisible"), m_queueDock->isVisible());
@@ -1074,6 +1475,9 @@ void MainWindow::buildMenus()
     clip->addAction(tr("&Add Range to Queue\tA"), this, &MainWindow::addCurrentRangeToQueue);
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
+    m_fullViewAction = view->addAction(tr("&Picture Only") + QStringLiteral("\tF"), this, [this] { setFullView(!m_fullView); });
+    m_fullViewAction->setEnabled(false);
+    view->addSeparator();
     QAction *toggle = m_queueDock->toggleViewAction();
     toggle->setText(tr("Export &Queue"));
     toggle->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+E")));
@@ -1201,7 +1605,10 @@ void MainWindow::addCurrentRangeToQueue()
 {
     if (!m_clip)
         return;
-    m_queueDock->show();
+    if (m_fullView)
+        m_queueBeforeFullView = true;   // it's there when the view closes
+    else
+        m_queueDock->show();
     for (const QueueItem &item : m_queue)
         if (item.sourcePath.compare(m_clip->path(), Qt::CaseInsensitive) == 0 && item.inFrame == m_inFrame && item.outFrame == m_outFrame)
             return;
@@ -1436,6 +1843,7 @@ int MainWindow::frameFromText(const QString &input, bool *ok)
 void MainWindow::flashError(const QString &message)
 {
     statusBar()->showMessage(message, 4000);
+    showViewerNote(message);   // the status bar is hidden in the picture-only view
     QApplication::beep();
 }
 

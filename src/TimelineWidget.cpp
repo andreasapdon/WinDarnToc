@@ -66,7 +66,17 @@ int TimelineWidget::stripsHeight() const
     return m_hasAudio ? kStripHeight + kGap + kWaveformHeight : kStripHeight;
 }
 
-int TimelineWidget::totalHeight() const { return stripsHeight() + kGap + kTrackHeight + 2; }
+int TimelineWidget::totalHeight() const { return m_stripsOnly ? stripsHeight() + kGap : stripsHeight() + kGap + kTrackHeight + 2; }
+
+void TimelineWidget::setStripsOnly(bool on)
+{
+    m_stripsOnly = on;
+    m_drag = Drag::None;
+    setAttribute(Qt::WA_TransparentForMouseEvents, on);
+    setFixedHeight(totalHeight());
+    update();
+}
+
 QSize TimelineWidget::sizeHint() const { return {800, totalHeight()}; }
 QSize TimelineWidget::minimumSizeHint() const { return {200, totalHeight()}; }
 
@@ -179,6 +189,13 @@ void TimelineWidget::paintEvent(QPaintEvent *)
         p.restore();
     }
 
+    // Playhead across strips and track
+    const double px = xForFrame(m_current) + r.width() / span / 2 - 1;
+    if (m_stripsOnly) {
+        p.fillRect(QRectF(px, 0, 2, stripsHeight()), Qt::white);
+        return;
+    }
+
     // Track
     const QRectF track(r.left(), stripsHeight() + kGap, r.width(), kTrackHeight);
     p.setPen(Qt::NoPen);
@@ -225,8 +242,6 @@ void TimelineWidget::paintEvent(QPaintEvent *)
     drawHandle(selLeft, true);
     drawHandle(selRight, false);
 
-    // Playhead across strips and track
-    const double px = xForFrame(m_current) + r.width() / span / 2 - 1;
     p.fillRect(QRectF(px, 0, 2, track.bottom()), Qt::white);
 }
 

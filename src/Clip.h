@@ -4,6 +4,8 @@
 // ProResClip (FFmpeg) both provide it. Port of the Mac Clip protocol.
 // Completion callbacks may run on any thread: hop to the GUI thread yourself.
 
+#include "LutCube.h"
+
 #include <QImage>
 #include <QString>
 #include <QVariantMap>
@@ -13,7 +15,14 @@
 #include <memory>
 #include <vector>
 
-enum class PreviewLook { AsShot = 0, Rec709, NoLUT };
+enum class PreviewLook
+{
+    AsShot = 0,   // the clip's own settings
+    Rec709,       // the SDK's Rec.709 conversion
+    NoLUT,        // the clip's own settings with its LUT off
+    LUT,          // the clip's own settings with its LUT on, even if the clip has it disabled
+    UserLUT       // the clip's own settings with the LUT given to setUserLUT
+};
 enum class PreviewScale { Full = 0, Half, Quarter, Eighth };
 
 struct AudioChunk
@@ -51,7 +60,17 @@ public:
     virtual QString pipelineName() const = 0;
 
     virtual bool canPreviewRec709() const = 0;
+    /// True if the clip carries a 3D LUT (embedded in the file or from a sidecar) that can be switched on
+    /// and off for the preview. The clip itself may have it switched off, as cameras often record it.
     virtual bool hasLUT() const = 0;
+    /// The title of that LUT, if it has one.
+    virtual QString lutTitle() const { return {}; }
+    /// The kind of picture a LUT has to be made for, e.g. "Blackmagic Design Film Gen 5" or "Apple Log 2".
+    virtual QString footageType() const = 0;
+    virtual bool takesUserLUTs() const = 0;
+    /// Sets the LUT for PreviewLook::UserLUT. Only the preview uses it; it's never written to the clip, a
+    /// sidecar or a trim. False if it can't be used.
+    virtual bool setUserLUT(std::shared_ptr<const LutCube> cube) = 0;
     virtual QString lutMode() const = 0;
     virtual QString rec709Description() const = 0;
     virtual PreviewLook previewLook() const = 0;

@@ -106,4 +106,7 @@ T = {
 'ProRes support uses FFmpeg (LGPL), see the Licences folder.': ('Mae’r gefnogaeth i ProRes yn defnyddio FFmpeg (LGPL), gweler y ffolder Licences.', 'La compatibilidad con ProRes usa FFmpeg (LGPL); consulta la carpeta Licences.', 'ProRes の対応には FFmpeg（LGPL）を使用しています。Licences フォルダをご覧ください。'),
 'ProRes · decoded with FFmpeg': ('ProRes · wedi’i ddatgodio gydag FFmpeg', 'ProRes · decodificado con FFmpeg', 'ProRes · FFmpeg でデコード'),
 "This file's video frames can't be read.": ('Methu darllen fframiau fideo’r ffeil hon.', 'No se pueden leer los fotogramas de vídeo de este archivo.', 'このファイルの映像フレームを読み取れません。'),
+'&Picture Only': ('&Llun yn Unig', '&Solo imagen', '映像のみ表示(&P)'),
+'LUTs (*.cube)': ('LUTs (*.cube)', 'LUTs (*.cube)', 'LUT (*.cube)'),
+'The 1/2 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution.': ('Mae’r ddewislen 1/2 yn gosod cydraniad y rhagolwg. Mae is yn llyfnach wrth sgrwbio; caiff allforion eu gwneud ar gydraniad llawn bob tro.', 'El menú 1/2 fija la resolución de la vista previa. Cuanto menor, más fluido al desplazarte; las exportaciones siempre tienen resolución completa.', '「1/2」メニューでプレビューの解像度を設定します。低いほどスクラブが滑らかになり、書き出しは常にフル解像度です。'),
 }

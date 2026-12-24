@@ -1,11 +1,67 @@
 #include "PreviewWidget.h"
 
+#include <QLabel>
 #include <QPainter>
 
 PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent)
 {
     setMinimumSize(320, 180);
     setAttribute(Qt::WA_OpaquePaintEvent);
+
+    const auto overlay = [this](const QString &style) {
+        auto *label = new QLabel(this);
+        label->setAttribute(Qt::WA_TransparentForMouseEvents);
+        label->setStyleSheet(style);
+        label->hide();
+        return label;
+    };
+    m_note = overlay(QStringLiteral("background: rgba(0, 0, 0, 153); color: white; border-radius: 16px; "
+                                    "padding: 6px 16px; font-size: 13pt; font-weight: 600;"));
+    m_note->setTextFormat(Qt::PlainText);
+    m_info = overlay(QStringLiteral("background: rgba(0, 0, 0, 191); color: white; border-radius: 12px; padding: 16px;"));
+    m_info->setTextFormat(Qt::RichText);
+
+    m_noteTimer.setSingleShot(true);
+    m_noteTimer.setInterval(1500);
+    connect(&m_noteTimer, &QTimer::timeout, this, &PreviewWidget::hideNote);
+}
+
+void PreviewWidget::showNote(const QString &text)
+{
+    m_note->setText(text);
+    placeNote();
+    m_note->show();
+    m_note->raise();
+    m_noteTimer.start();
+}
+
+void PreviewWidget::hideNote()
+{
+    m_noteTimer.stop();
+    m_note->hide();
+}
+
+void PreviewWidget::placeNote()
+{
+    m_note->resize(m_note->sizeHint().boundedTo(QSize(width(), height())));
+    m_note->move((width() - m_note->width()) / 2, 40);
+}
+
+void PreviewWidget::setInfo(const QString &html)
+{
+    m_info->setVisible(!html.isEmpty());
+    if (html.isEmpty())
+        return;
+    m_info->setText(html);
+    m_info->adjustSize();
+    m_info->move(40, 40);
+}
+
+void PreviewWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (m_note->isVisible())
+        placeNote();
 }
 
 void PreviewWidget::setImage(const QImage &image)

@@ -1,6 +1,7 @@
 #include "HelpWindow.h"
 
 #include <QApplication>
+#include <QKeyEvent>
 #include <QPointer>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -75,12 +76,22 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         + para(tr("In the queue, existing files are never overwritten: a number is added to the name instead.")));
 
     html += topic(tr("Preview options"),
-        para(tr("Rec.709 shows log (Film) footage with normal contrast so it's easier to judge. It only affects the preview; exports keep the camera's original settings."))
-        + para(tr("If a clip has a LUT built in, the switch is labelled LUT instead: turn it off to see the log image underneath. Exported files keep the LUT, so you can still turn it off in Resolve."))
-        + para(tr("The 1/4 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution."))
+        para(tr("The LUT menu chooses what the preview is shown through. It only affects the preview; exports keep the camera's original settings."))
+        + para(tr("If a clip has a LUT built in, DarnToc uses it, even if the camera recorded it switched off, as many do. Otherwise Rec.709 shows Blackmagic RAW log footage with normal contrast."))
+        + para(tr("Choose Add LUT… to use your own .cube files. DarnToc keeps its own copies, and remembers your choice for each kind of footage, such as Blackmagic Design Film Gen 5 or Apple Log."))
+        + para(tr("Pick a LUT made for the log your camera records. One made for a different log gives wrong colours."))
+        + para(tr("Press D to switch the LUT or Rec.709 preview off and on, to compare."))
+        + para(tr("Press C to flip between the last two LUTs you chose for that kind of footage. The name of the one you're seeing appears over the picture."))
+        + para(tr("The 1/2 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution."))
         + para(tr("The sun button brightens or darkens the preview by up to 5 stops, for clips too dark or bright to judge. It goes back to 0 for each clip you open. Exported files are not changed."))
-        + para(tr("ProRes clips are shown as recorded, with no Rec.709 or LUT switch, so log footage (Apple Log, Blackmagic Film) looks flat in the preview. Exports are unaffected."))
+        + para(tr("ProRes clips are shown as recorded until you choose a LUT, so log footage such as Apple Log looks flat. Your own LUTs can't be used on ProRes RAW."))
         + para(tr("Press M to mute or unmute playback sound.")));
+
+    html += topic(tr("Picture only, full screen"),
+        para(tr("Press F to fill the screen with the picture, with just the filmstrip and sound below it. Press F or Esc to go back."))
+        + para(tr("It works from the keyboard only: play, shuttle, step, mark In and Out, mute and add to the queue with the usual keys."))
+        + para(tr("U brightens and N darkens the preview by half a stop at a time. These keys work in the normal window too. Exported files are not changed."))
+        + para(tr("Hold Ctrl+I to see Clip Info over the picture. It goes away when you let go.")));
 
     html += topic(tr("Clip Info"),
         para(tr("Press Ctrl+I for camera, lens, scene and take, and recording date, plus ISO, white balance and other values for the frame under the playhead."))
@@ -105,7 +116,11 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         {QStringLiteral("A"), tr("Add the range to the queue")},
         {QStringLiteral("Ctrl+Shift+E"), tr("Show / hide the queue")},
         {QStringLiteral("Ctrl+I"), tr("Clip Info")},
-        {QStringLiteral("F1"), tr("This help")},
+        {QStringLiteral("F"), tr("Picture only, full screen (Esc also closes it)")},
+        {QStringLiteral("U / N"), tr("Brighten / darken the preview")},
+        {QStringLiteral("D"), tr("LUT or Rec.709 preview off / on")},
+        {QStringLiteral("C"), tr("Flip between the last two LUTs")},
+        {QStringLiteral("H / F1"), tr("This help (H or Esc closes it)")},
     };
     QString table = QStringLiteral("<table>");
     for (const auto &[key, action] : keys)
@@ -120,6 +135,22 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
                  tr("Anything else: choose Help → Send Error Report…. It makes a report file and an email to the developer (you see the email before it's sent).")}));
 
     browser->setHtml(html);
+    browser->installEventFilter(this);   // it has the focus, so it sees H first
+}
+
+/// H closes Help, as Esc does in any dialog. Repeats are ignored, so holding H down doesn't open Help
+/// and close it again.
+bool HelpWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_H && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            if (!key->isAutoRepeat())
+                close();
+            return true;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 void HelpWindow::showHelp(QWidget *parent)

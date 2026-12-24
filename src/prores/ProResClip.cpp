@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QThreadPool>
 #include <QTransform>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cmath>
@@ -137,6 +138,70 @@ QString locationFromISO6709(const QString &s)
     return QStringLiteral("%1 %2").arg(numbers[0], 0, 'f', 7).arg(numbers[1], 0, 'f', 7);
 }
 
+/// The log curve named in the video track's description ("logs" atom, written by iPhones), which FFmpeg
+/// doesn't pass on, e.g. "com.apple.apple-wide-gamut.apple-log". Empty if there is none.
+QString logCurveName(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const auto u32 = [](const char *p) { return qFromBigEndian<quint32>(p); };
+
+    QByteArray moov;
+    for (qint64 at = 0; at + 8 <= file.size() && file.seek(at);) {
+        const QByteArray header = file.read(16);
+        if (header.size() < 8)
+            return {};
+        qint64 size = u32(header.constData());
+        if (size == 1 && header.size() == 16)
+            size = qint64(qFromBigEndian<quint64>(header.constData() + 8));
+        else if (size == 0)
+            size = file.size() - at;
+        if (size < 8)
+            return {};
+        if (header.mid(4, 4) == "moov") {
+            if (size > 200'000'000 || !file.seek(at))
+                return {};
+            moov = file.read(size);
+            break;
+        }
+        at += size;
+    }
+
+    constexpr qsizetype kVideoEntryHeader = 86;   // sample entry fields before its child atoms
+    for (qsizetype at = moov.indexOf("stsd"); at >= 0; at = moov.indexOf("stsd", at + 4)) {
+        const qsizetype entry = at + 12;   // type, version and flags, entry count
+        if (entry + kVideoEntryHeader > moov.size() || moov.mid(entry + 4, 2) != "ap")
+            continue;
+        const qsizetype end = std::min<qsizetype>(entry + u32(moov.constData() + entry), moov.size());
+        for (qsizetype child = entry + kVideoEntryHeader; child + 8 <= end;) {
+            const qsizetype size = u32(moov.constData() + child);
+            if (size < 8 || child + size > end)
+                break;
+            if (moov.mid(child + 4, 4) == "logs")
+                return QString::fromLatin1(moov.mid(child + 8, size - 8)).remove(QChar(0)).trimmed();
+            child += size;
+        }
+    }
+    return {};
+}
+
+/// The kind of picture a LUT has to be made for, from the file's colour tags. Footage tagged Rec.709 may
+/// still hold log: some apps and recorders tag it that way.
+QString footageTypeOf(const QString &logCurve, AVColorTransferCharacteristic transfer)
+{
+    if (logCurve == QLatin1String("com.apple.rec2020.apple-log"))
+        return QStringLiteral("Apple Log");
+    if (!logCurve.isEmpty())
+        return logCurve.contains(QLatin1String("apple-log")) ? QStringLiteral("Apple Log 2") : logCurve;
+    switch (transfer) {
+    case AVCOL_TRC_BT709:        return QStringLiteral("ProRes Rec.709");
+    case AVCOL_TRC_ARIB_STD_B67: return QStringLiteral("ProRes HLG");
+    case AVCOL_TRC_SMPTE2084:    return QStringLiteral("ProRes PQ");
+    default:                     return QStringLiteral("ProRes");
+    }
+}
+
 struct Input
 {
     AVFormatContext *fmt = nullptr;
@@ -154,6 +219,48 @@ struct Input
 
 } // namespace
 
+// How a decoded frame's values relate to light. FFmpeg hands over ProRes RAW still log-encoded (Apple Log,
+// measured against AVFoundation's linear decode of an iPhone 17 Pro clip), without labelling it. Apple Log 2
+// uses the same curve as Apple Log, with wider primaries.
+enum class Curve { Display, Linear, AppleLog };
+
+static double toLinear(double v, Curve curve)
+{
+    switch (curve) {
+    case Curve::Linear: return v;
+    case Curve::AppleLog:   // Apple Log Profile White Paper
+        return v >= 0.20855 ? std::exp2((v - 0.69336945) / 0.08550479) - 0.00964052
+                            : std::sqrt(std::max(v, 0.0) / 47.28711236) - 0.05641088;
+    case Curve::Display: break;
+    }
+    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+}
+
+static double fromLinear(double v, Curve curve)
+{
+    switch (curve) {
+    case Curve::Linear: return v;
+    case Curve::AppleLog:
+        if (v >= 0.01)
+            return 0.08550479 * std::log2(v + 0.00964052) + 0.69336945;
+        return v > -0.05641088 ? 47.28711236 * (v + 0.05641088) * (v + 0.05641088) : 0.0;
+    case Curve::Display: break;
+    }
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
+}
+
+/// What each 16-bit value becomes when the picture is brightened or darkened by `stops`, in linear light.
+static std::vector<float> exposureTable(float stops, Curve curve)
+{
+    const double gain = std::exp2(double(stops));
+    std::vector<float> table(65536);
+    for (int i = 0; i < 65536; i++) {
+        const double v = i / 65535.0;
+        table[size_t(i)] = float(stops == 0 ? v : fromLinear(toLinear(v, curve) * gain, curve));
+    }
+    return table;
+}
+
 struct ProResClip::Impl
 {
     // Video (preview) reader
@@ -167,6 +274,9 @@ struct ProResClip::Impl
     AVRational videoRate{25, 1};
     AVTimecode timecode{};
     bool hasTimecode = false;
+    std::vector<float> exposureTable;       // the last one made, and what for
+    float exposureTableStops = 0;
+    Curve exposureTableCurve = Curve::Display;
 
     // Audio reader (its own file handle, so playback doesn't disturb the preview)
     Input audio;
@@ -220,6 +330,10 @@ bool ProResClip::init(const QString &path, QString *error)
                                 .arg(codecDescription(par));
         return false;
     }
+
+    m_isRaw = m_codecName.contains(QLatin1String("RAW"));
+    m_footageType = m_isRaw ? QStringLiteral("ProRes RAW") : footageTypeOf(logCurveName(path), par->color_trc);
+    m_isAppleLog = m_footageType.startsWith(QLatin1String("Apple Log"));
 
     d->videoTimeBase = st->time_base;
     d->videoRate = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
@@ -326,10 +440,11 @@ bool ProResClip::init(const QString &path, QString *error)
         }
     }
 
-    Log::info(QStringLiteral("ProRes clip: %1, %2 frames, %3x%4, %5 fps, rotation %6, audio %7")
+    Log::info(QStringLiteral("ProRes clip: %1, %2 frames, %3x%4, %5 fps, rotation %6, audio %7, footage %8")
                   .arg(m_codecName).arg(m_frameCount).arg(m_width).arg(m_height).arg(double(m_frameRate), 0, 'f', 3)
                   .arg(m_rotation).arg(m_hasAudio ? QStringLiteral("%1 Hz %2 ch").arg(m_audioSampleRate).arg(m_audioChannels)
-                                                  : QStringLiteral("none")));
+                                                  : QStringLiteral("none"))
+                  .arg(m_footageType));
     return true;
 }
 
@@ -356,57 +471,13 @@ void ProResClip::readFrameMetadata(quint64 frameIndex, std::function<void(QVaria
     completion({{QStringLiteral("timecode"), timecodeForFrame(frameIndex)}}, true);
 }
 
-// How a decoded frame's values relate to light. FFmpeg hands over ProRes RAW still log-encoded (Apple Log,
-// measured against AVFoundation's linear decode of an iPhone 17 Pro clip), without labelling it.
-enum class Curve { Display, Linear, AppleLog };
-
-static double toLinear(double v, Curve curve)
+bool ProResClip::setUserLUT(std::shared_ptr<const LutCube> cube)
 {
-    switch (curve) {
-    case Curve::Linear: return v;
-    case Curve::AppleLog:   // Apple Log Profile White Paper
-        return v >= 0.20855 ? std::exp2((v - 0.69336945) / 0.08550479) - 0.00964052
-                            : std::sqrt(std::max(v, 0.0) / 47.28711236) - 0.05641088;
-    case Curve::Display: break;
-    }
-    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
-}
-
-static double fromLinear(double v, Curve curve)
-{
-    switch (curve) {
-    case Curve::Linear: return v;
-    case Curve::AppleLog:
-        if (v >= 0.01)
-            return 0.08550479 * std::log2(v + 0.00964052) + 0.69336945;
-        return v > -0.05641088 ? 47.28711236 * (v + 0.05641088) * (v + 0.05641088) : 0.0;
-    case Curve::Display: break;
-    }
-    return v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
-}
-
-/// Brightens or darkens a decoded 16-bit frame by `stops`, in linear light, to 8 bits for display.
-static QImage exposed(const QImage &source, float stops, Curve curve)
-{
-    const double gain = std::exp2(double(stops));
-    std::vector<uchar> table(65536);
-    for (int i = 0; i < 65536; i++) {
-        const double v = fromLinear(toLinear(i / 65535.0, curve) * gain, curve);
-        table[size_t(i)] = uchar(std::lround(std::clamp(v, 0.0, 1.0) * 255));
-    }
-
-    QImage out(source.size(), QImage::Format_RGBA8888);
-    for (int y = 0; y < source.height(); y++) {
-        const auto *in = reinterpret_cast<const quint16 *>(source.constScanLine(y));
-        uchar *to = out.scanLine(y);
-        for (int x = 0; x < source.width(); x++, in += 4, to += 4) {
-            to[0] = table[in[0]];
-            to[1] = table[in[1]];
-            to[2] = table[in[2]];
-            to[3] = uchar(in[3] >> 8);
-        }
-    }
-    return out;
+    if (!takesUserLUTs() || !cube)
+        return false;
+    std::lock_guard<std::mutex> lock(m_lutLock);
+    m_userLUT = std::move(cube);
+    return true;
 }
 
 void ProResClip::decodeFrame(quint64 frameIndex, PreviewScale scale, std::function<void(QImage, QString)> completion)
@@ -446,23 +517,36 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
         av_packet_unref(pkt);
     }
     if (sent && r >= 0) {
-        const float stops = previewExposure();   // 16-bit when adjusting, so brightened shadows don't band
+        const float stops = previewExposure();
+        std::shared_ptr<const LutCube> lut;
+        if (previewLook() == PreviewLook::UserLUT) {
+            std::lock_guard<std::mutex> lutLock(m_lutLock);
+            lut = m_userLUT;
+        }
+        const bool process = stops != 0 || lut;   // in 16 bits, so brightened shadows and log don't band
         const int divisor = 1 << int(scale);
         const int w = std::max(frame->width / divisor, 2), h = std::max(frame->height / divisor, 2);
         d->sws = sws_getCachedContext(d->sws, frame->width, frame->height, AVPixelFormat(frame->format), w, h,
-                                      stops == 0 ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGBA64LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                      process ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (d->sws) {
             const int space = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_ITU709 : int(frame->colorspace);
             const int *coeffs = sws_getCoefficients(space);
             const int srcRange = frame->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
             sws_setColorspaceDetails(d->sws, coeffs, srcRange, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-            image = QImage(w, h, stops == 0 ? QImage::Format_RGBA8888 : QImage::Format_RGBA64);
+            image = QImage(w, h, process ? QImage::Format_RGBA64 : QImage::Format_RGBA8888);
             uint8_t *dst[4] = {image.bits(), nullptr, nullptr, nullptr};
             int dstStride[4] = {int(image.bytesPerLine()), 0, 0, 0};
             sws_scale(d->sws, frame->data, frame->linesize, 0, frame->height, dst, dstStride);
-            if (stops != 0)
-                image = exposed(image, stops, frame->color_trc == AVCOL_TRC_LINEAR ? Curve::Linear
-                                              : m_codecName.contains(QLatin1String("RAW")) ? Curve::AppleLog : Curve::Display);
+            if (process) {
+                const Curve curve = frame->color_trc == AVCOL_TRC_LINEAR ? Curve::Linear
+                                    : m_isRaw || m_isAppleLog ? Curve::AppleLog : Curve::Display;
+                if (d->exposureTable.empty() || d->exposureTableStops != stops || d->exposureTableCurve != curve) {
+                    d->exposureTable = exposureTable(stops, curve);
+                    d->exposureTableStops = stops;
+                    d->exposureTableCurve = curve;
+                }
+                image = renderPreview(image, d->exposureTable, lut.get());
+            }
             if (m_rotation != 0)
                 image = image.transformed(QTransform().rotate(m_rotation));
         }

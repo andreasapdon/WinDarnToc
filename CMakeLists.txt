@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(DarnToc VERSION 1.7.0 LANGUAGES C CXX)
+project(DarnToc VERSION 1.8.0 LANGUAGES C CXX)
 
 # As shown to people: 1.7, not 1.7.0. (The project version keeps three parts for the Windows resource.)
 string(REGEX REPLACE "\\.0$" "" DARNTOC_VERSION "${PROJECT_VERSION}")
@@ -87,6 +87,9 @@ qt_add_executable(DarnToc WIN32
     src/TimelineWidget.h src/TimelineWidget.cpp
     src/AudioPlayer.h src/AudioPlayer.cpp
     src/Waveform.h src/Waveform.cpp
+    src/ClipInfo.h src/ClipInfo.cpp
+    src/LutCube.h src/LutCube.cpp
+    src/LutLibrary.h src/LutLibrary.cpp
     src/Exporter.h src/Exporter.cpp
     src/Queue.h src/Queue.cpp
     src/QueuePanel.h src/QueuePanel.cpp

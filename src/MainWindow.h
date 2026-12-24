@@ -2,6 +2,7 @@
 
 #include "Queue.h"
 #include "Clip.h"
+#include "LutLibrary.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -24,9 +25,9 @@ class QDockWidget;
 class QFrame;
 class QueuePanel;
 class PreviewWidget;
-class QCheckBox;
 class QComboBox;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QSlider;
 class QToolButton;
@@ -49,6 +50,8 @@ protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void buildUi();
@@ -83,7 +86,31 @@ private:
     void endSlowShuttle();
 
     // Preview
-    void applyPreviewLook();
+    // What the preview is shown through
+    void buildLookMenu();
+    void updateLookButton();
+    void chooseLook(const LookChoice &choice);
+    void turnLookOff();
+    void toggleLook();
+    void flipLook();
+    void addLUTs();
+    void removeLUT(const QString &name);
+    std::optional<LookChoice> lookFor(const Clip &clip) const;
+    static std::optional<LookChoice> ownLook(const Clip &clip);
+    bool isUsable(const LookChoice &choice, const Clip &clip) const;
+    QString lookName(const LookChoice &look) const;
+    void setLookOfClip();
+    void applyPreviewLook(bool keepingOldThumbnails);
+
+    // Picture only, full screen (F)
+    void setFullView(bool on);
+    void showViewerNote(const QString &text, bool inBothViews = false);
+    void setFloatingInfo(bool on);
+    void refreshFloatingInfo();
+    void setCursorHidden(bool hidden);
+    PreviewScale decodeScale() const;
+
+    void nudgePreviewExposure(bool up);
     void buildExposurePopup();
     void setPreviewExposure(float stops);
     void previewExposureSettled();
@@ -138,7 +165,23 @@ private:
     int frameCount() const { return m_clip ? int(m_clip->frameCount()) : 0; }
     int lastFrame() const { return qMax(frameCount() - 1, 0); }
 
-    PreviewScale m_previewScale = PreviewScale::Quarter;
+    PreviewScale m_previewScale = PreviewScale::Half;   // unless the user picked another; remembered
+
+    LutLibrary m_luts;
+    bool m_lookOn = true;                 // D key and the menu's Off
+    std::optional<LookChoice> m_look;     // used while m_lookOn; none if the clip offers none and no LUT is chosen
+    QString m_userLutInClip;              // the user LUT the open clip was last given
+
+    bool m_fullView = false;
+    Qt::WindowStates m_statesBeforeFullView;
+    bool m_queueBeforeFullView = false;
+    bool m_cursorHidden = false;
+    QPoint m_cursorHiddenAt;
+    bool m_floatingInfo = false;
+    bool m_infoInFlight = false;
+    bool m_infoPending = false;
+    QVariantMap m_infoClip;
+    QElapsedTimer m_lastNudge;
     bool m_isDecoding = false;
     int m_pendingFrame = -1;
     bool m_awaitingFirstFrame = false;
@@ -178,8 +221,12 @@ private:
     QPushButton *m_outLabel = nullptr;
     QLabel *m_durationLabel = nullptr;
     QLabel *m_clipLabel = nullptr;
-    QCheckBox *m_rec709Box = nullptr;
-    QCheckBox *m_lutBox = nullptr;
+    QWidget *m_topBar = nullptr;
+    QWidget *m_controlsBar = nullptr;
+    QWidget *m_readoutsBar = nullptr;
+    QPushButton *m_lookButton = nullptr;
+    QMenu *m_lookMenu = nullptr;
+    QAction *m_fullViewAction = nullptr;
     QComboBox *m_scaleCombo = nullptr;
     QPushButton *m_exposureButton = nullptr;
     QFrame *m_exposurePopup = nullptr;

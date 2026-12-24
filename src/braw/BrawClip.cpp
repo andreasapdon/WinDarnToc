@@ -277,6 +277,26 @@ QString setPreferredListValue(IBlackmagicRawClipProcessingAttributes *attributes
     return SUCCEEDED(result) ? chosen : QString();
 }
 
+QString clipString(IBlackmagicRawClipProcessingAttributes *attributes, BlackmagicRawClipProcessingAttribute attribute)
+{
+    VARIANT value;
+    VariantInit(&value);
+    QString string;
+    if (SUCCEEDED(attributes->GetClipAttribute(attribute, &value)) && value.vt == VT_BSTR)
+        string = fromBstr(value.bstrVal);
+    VariantClear(&value);
+    return string;
+}
+
+bool hasLUTData(IBlackmagicRawClipProcessingAttributes *attributes, BlackmagicRawClipProcessingAttribute sizeAttribute)
+{
+    VARIANT value;
+    VariantInit(&value);
+    const bool present = SUCCEEDED(attributes->GetClipAttribute(sizeAttribute, &value)) && value.vt == VT_UI2 && value.uiVal > 1;
+    VariantClear(&value);
+    return present;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Per-job request contexts (passed through IBlackmagicRawJob user data)
 // ---------------------------------------------------------------------------------------------
@@ -509,7 +529,10 @@ struct BrawClip::Impl
     IBlackmagicRawClip *clip = nullptr;
     Callback *callback = nullptr;
     IBlackmagicRawClipProcessingAttributes *rec709Attributes = nullptr;
-    IBlackmagicRawClipProcessingAttributes *noLUTAttributes = nullptr;
+    IBlackmagicRawClipProcessingAttributes *noLUTAttributes = nullptr;     // null if the clip's own LUT is off
+    IBlackmagicRawClipProcessingAttributes *lutAttributes = nullptr;       // null if the clip's own LUT is on
+    IBlackmagicRawClipProcessingAttributes *userLUTAttributes = nullptr;   // can change while open: guarded by userLUTLock
+    std::mutex userLUTLock;
     IBlackmagicRawClipAudio *audio = nullptr;
     std::mutex audioLock;
 };
@@ -632,7 +655,11 @@ bool BrawClip::init(const QString &path, QString *error)
     step.restart();
     prepareLUTAttributes();
     brawLog(QStringLiteral("LUT: %1%2").arg(m_lutMode.isEmpty() ? QStringLiteral("unknown") : m_lutMode,
-                                            m_hasLUT ? QStringLiteral(" (can be switched off for preview)") : QString()));
+                                            m_hasLUT ? QStringLiteral(" (can be switched for preview: %1)")
+                                                             .arg(m_lutTitle.isEmpty() ? QStringLiteral("untitled") : m_lutTitle)
+                                                     : QString()));
+    readFootageType();
+    brawLog(QStringLiteral("footage: %1").arg(m_footageType));
     prepareRec709Attributes();
     brawLog(QStringLiteral("Rec.709 preview: %1 (%2 ms)")
                 .arg(m_canPreviewRec709 ? m_rec709Description : QStringLiteral("not available"))
@@ -667,6 +694,8 @@ BrawClip::~BrawClip()
         if (impl->codec != nullptr)            impl->codec->FlushJobs();
         if (impl->rec709Attributes != nullptr) impl->rec709Attributes->Release();
         if (impl->noLUTAttributes != nullptr)  impl->noLUTAttributes->Release();
+        if (impl->lutAttributes != nullptr)    impl->lutAttributes->Release();
+        if (impl->userLUTAttributes != nullptr) impl->userLUTAttributes->Release();
         if (impl->audio != nullptr)            impl->audio->Release();
         if (impl->clip != nullptr)             impl->clip->Release();
         if (impl->codec != nullptr)            impl->codec->Release();
@@ -683,30 +712,111 @@ void BrawClip::waitForOutstandingJobs()
         d->codec->FlushJobs();
 }
 
-/// Reads the clip's LUT mode and, if a LUT is active, prepares attributes with it switched off.
+/// Reads the clip's LUT mode. If its LUT is on, prepares attributes with it switched off; if the clip
+/// carries a LUT but has it switched off, prepares attributes with it on.
 void BrawClip::prepareLUTAttributes()
 {
     IBlackmagicRawClipProcessingAttributes *attributes = nullptr;
     if (FAILED(d->clip->CloneClipProcessingAttributes(&attributes)) || attributes == nullptr)
         return;
 
-    VARIANT mode;
-    VariantInit(&mode);
-    if (SUCCEEDED(attributes->GetClipAttribute(blackmagicRawClipProcessingAttributePost3DLUTMode, &mode))
-        && mode.vt == VT_BSTR && mode.bstrVal != nullptr)
-        m_lutMode = fromBstr(mode.bstrVal);
-    VariantClear(&mode);
-
+    m_lutMode = clipString(attributes, blackmagicRawClipProcessingAttributePost3DLUTMode);
     const bool active = !m_lutMode.isEmpty()
         && !m_lutMode.contains(QLatin1String("Disabled"), Qt::CaseInsensitive)
         && !m_lutMode.contains(QLatin1String("None"), Qt::CaseInsensitive);
-    if (!active || setPreferredListValue(attributes, blackmagicRawClipProcessingAttributePost3DLUTMode,
-                                         {QStringLiteral("Disabled"), QStringLiteral("None"), QStringLiteral("Off")}).isEmpty()) {
+    bool usesSidecar = active && m_lutMode.contains(QLatin1String("Sidecar"), Qt::CaseInsensitive);
+    QString set;
+    if (active) {
+        set = setPreferredListValue(attributes, blackmagicRawClipProcessingAttributePost3DLUTMode,
+                                    {QStringLiteral("Disabled"), QStringLiteral("None"), QStringLiteral("Off")});
+    } else {
+        // A LUT made for log would be wrong on a clip already recorded with video contrast.
+        const QString gamma = clipString(attributes, blackmagicRawClipProcessingAttributeGamma);
+        const bool isLog = !gamma.isEmpty() && !gamma.contains(QLatin1String("Video"), Qt::CaseInsensitive)
+            && !gamma.contains(QLatin1String("709"));
+        // A sidecar's LUT is the later choice, so it goes first.
+        usesSidecar = hasLUTData(attributes, blackmagicRawClipProcessingAttributeSidecarPost3DLUTSize);
+        const bool carriesLUT = usesSidecar || hasLUTData(attributes, blackmagicRawClipProcessingAttributeEmbeddedPost3DLUTSize);
+        if (isLog && carriesLUT)
+            set = setPreferredListValue(attributes, blackmagicRawClipProcessingAttributePost3DLUTMode,
+                                        {usesSidecar ? QStringLiteral("Sidecar") : QStringLiteral("Embedded")});
+    }
+    if (set.isEmpty()) {
         attributes->Release();
         return;
     }
-    d->noLUTAttributes = attributes;
+    m_lutTitle = clipString(attributes, usesSidecar ? blackmagicRawClipProcessingAttributeSidecarPost3DLUTTitle
+                                                    : blackmagicRawClipProcessingAttributeEmbeddedPost3DLUTTitle);
+    if (active)
+        d->noLUTAttributes = attributes;
+    else
+        d->lutAttributes = attributes;
     m_hasLUT = true;
+}
+
+void BrawClip::readFootageType()
+{
+    IBlackmagicRawClipProcessingAttributes *attributes = nullptr;
+    if (FAILED(d->clip->CloneClipProcessingAttributes(&attributes)) || attributes == nullptr)
+        return;
+    const QString gamma = clipString(attributes, blackmagicRawClipProcessingAttributeGamma);
+    if (!gamma.isEmpty()) {
+        m_footageType = gamma;
+        VARIANT gen;
+        VariantInit(&gen);
+        if (SUCCEEDED(attributes->GetClipAttribute(blackmagicRawClipProcessingAttributeColorScienceGen, &gen)) && gen.vt == VT_UI2)
+            m_footageType = QStringLiteral("%1 Gen %2").arg(gamma).arg(gen.uiVal);
+        VariantClear(&gen);
+    }
+    attributes->Release();
+}
+
+bool BrawClip::setUserLUT(std::shared_ptr<const LutCube> cube)
+{
+    if (!cube || cube->size < 2 || cube->size > 256)
+        return false;
+    ensureCom();
+
+    // The SDK takes a LUT as the clip's sidecar LUT. These attributes are a copy used only for
+    // decoding, so nothing is saved: the clip's real sidecar, if any, is left alone.
+    IBlackmagicRawClipProcessingAttributes *attributes = nullptr;
+    HRESULT result = d->clip->CloneClipProcessingAttributes(&attributes);
+    if (FAILED(result) || attributes == nullptr)
+        return false;
+
+    const std::vector<float> values = cube->brawValues();
+    VARIANT data;
+    VariantInit(&data);
+    data.parray = SafeArrayCreateVector(VT_R4, 0, ULONG(values.size()));
+    if (data.parray != nullptr)
+        data.vt = blackmagicRawVariantTypeSafeArray;   // the SDK's own type; it refuses VT_ARRAY | VT_R4
+    void *destination = nullptr;
+    result = data.parray != nullptr ? SafeArrayAccessData(data.parray, &destination) : E_OUTOFMEMORY;
+    if (SUCCEEDED(result)) {
+        std::memcpy(destination, values.data(), values.size() * sizeof(float));
+        SafeArrayUnaccessData(data.parray);
+        const Bstr name(QStringLiteral("DarnToc preview"));
+        result = attributes->SetSidecarPost3DLUT(name, name, static_cast<unsigned short>(cube->size), &data);
+    }
+    if (data.parray != nullptr)
+        SafeArrayDestroy(data.parray);   // VariantClear doesn't know the SDK's type; the SDK has its own copy
+    if (FAILED(result) || setPreferredListValue(attributes, blackmagicRawClipProcessingAttributePost3DLUTMode,
+                                                {QStringLiteral("Sidecar")}).isEmpty()) {
+        brawLog(QStringLiteral("Preview LUT of size %1 refused: %2").arg(cube->size)
+                    .arg(hresultError(result, QStringLiteral("result"))));
+        attributes->Release();
+        return false;
+    }
+
+    IBlackmagicRawClipProcessingAttributes *old = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(d->userLUTLock);
+        old = d->userLUTAttributes;
+        d->userLUTAttributes = attributes;
+    }
+    if (old != nullptr)
+        old->Release();   // a decode still using it holds its own reference
+    return true;
 }
 
 void BrawClip::prepareRec709Attributes()
@@ -883,10 +993,18 @@ void BrawClip::decodeFrame(quint64 frameIndex, PreviewScale scale, std::function
     switch (previewLook()) {
     case PreviewLook::Rec709: attributes = d->rec709Attributes; break;
     case PreviewLook::NoLUT:  attributes = d->noLUTAttributes;  break;
+    case PreviewLook::LUT:    attributes = d->lutAttributes;    break;
+    case PreviewLook::UserLUT:
     case PreviewLook::AsShot: break;
     }
-    if (attributes != nullptr)
+    if (previewLook() == PreviewLook::UserLUT) {
+        std::lock_guard<std::mutex> lock(d->userLUTLock);
+        attributes = d->userLUTAttributes;
+        if (attributes != nullptr)
+            attributes->AddRef();
+    } else if (attributes != nullptr) {
         attributes->AddRef();
+    }
 
     auto *request = new DecodeRequest();
     request->scale = toSdkScale(scale);
