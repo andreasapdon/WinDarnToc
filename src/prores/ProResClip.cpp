@@ -91,6 +91,17 @@ bool isPcm(AVCodecID id)
     return desc && QByteArray(desc->name).startsWith("pcm_") && av_get_exact_bits_per_sample(id) > 0;
 }
 
+/// Maker and model as one name. Some apps already start the model with the maker ("Apple" +
+/// "Apple iPhone 17 Pro", "Blackmagic Design" + "Blackmagic Pocket…"); don't say it twice.
+QString cameraName(const QString &make, const QString &model)
+{
+    const QString maker = make.simplified(), name = model.simplified();
+    const auto firstWord = [](const QString &s) { return s.section(QLatin1Char(' '), 0, 0); };
+    if (!maker.isEmpty() && firstWord(maker).compare(firstWord(name), Qt::CaseInsensitive) == 0)
+        return name;
+    return QStringList{maker, name}.join(QLatin1Char(' ')).trimmed();
+}
+
 /// Degrees clockwise to rotate the decoded picture so it displays upright (iPhone portrait clips).
 int displayRotation(const AVStream *st)
 {
@@ -405,7 +416,7 @@ bool ProResClip::init(const QString &path, QString *error)
         if (!m_metadata.contains(key))
             m_metadata.insert(key, value);
     }
-    m_cameraType = QStringList{make, model}.join(QLatin1Char(' ')).trimmed();
+    m_cameraType = cameraName(make, model);
     if (!m_cameraType.isEmpty())
         m_metadata.insert(QStringLiteral("camera_type"), m_cameraType);
     m_cameraType = m_cameraType.isEmpty() ? m_codecName : m_cameraType + QStringLiteral(" · ") + m_codecName;
@@ -430,7 +441,9 @@ bool ProResClip::init(const QString &path, QString *error)
             d->audioIndex = audioIndex;
             m_audioSampleRate = quint32(ast->codecpar->sample_rate);
             m_audioChannels = quint32(qMin(channels, 2));
-            m_audioBitDepth = quint32(ast->codecpar->bits_per_raw_sample > 0 ? ast->codecpar->bits_per_raw_sample
+            // Compressed audio (AAC from an iPhone, say) has no bit depth; the 16 its file header gives means nothing.
+            m_audioBitDepth = !isPcm(ast->codecpar->codec_id) ? 0
+                            : quint32(ast->codecpar->bits_per_raw_sample > 0 ? ast->codecpar->bits_per_raw_sample
                                                                              : ast->codecpar->bits_per_coded_sample);
             const double videoStartSec = d->videoStart * av_q2d(d->videoTimeBase);
             const double audioStartSec = ast->start_time != AV_NOPTS_VALUE ? ast->start_time * av_q2d(ast->time_base) : 0;

@@ -3,6 +3,7 @@
 T = {
 '"%1" isn\'t a frame number, timecode or +/- offset.': ('Nid yw “%1” yn rhif ffrâm, cod amser na gwrthbwyso +/-.', '«%1» no es un número de fotograma, un código de tiempo ni un desplazamiento +/-.', '「%1」はフレーム番号、タイムコード、+/- のオフセットのいずれでもありません。'),
 '"Can\'t find … Is its drive connected?": the queue refers to a clip on a drive that isn\'t connected. Connect it and try again.': ('“Methu dod o hyd i … Ydy ei yriant wedi’i gysylltu?”: mae’r ciw yn cyfeirio at glip ar yriant nad yw wedi’i gysylltu. Cysylltwch ef a rhoi cynnig arall arni.', '«No se encuentra … ¿Está conectada su unidad?»: la cola hace referencia a un clip de una unidad que no está conectada. Conéctala y vuelve a intentarlo.', '「… が見つかりません。ドライブは接続されていますか？」：キューが接続されていないドライブ上のクリップを参照しています。ドライブを接続してもう一度お試しください。'),
+'%1 ch, %2 Hz': ('%1 sianel, %2 Hz', '%1 canales, %2 Hz', '%1 ch、%2 Hz'),
 '%1 ch, %2 Hz, %3-bit': ('%1 sianel, %2 Hz, %3-did', '%1 canales, %2 Hz, %3 bits', '%1 ch、%2 Hz、%3 ビット'),
 '%1 frames': ('%1 ffrâm', '%1 fotogramas', '%1 フレーム'),
 '&About DarnToc': ('&Ynghylch DarnToc', '&Acerca de DarnToc', 'DarnToc について(&A)'),

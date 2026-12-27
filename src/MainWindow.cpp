@@ -376,9 +376,12 @@ void MainWindow::install(std::shared_ptr<Clip> clip)
                         tr("%1 frames").arg(clip->frameCount())};
     if (!clip->cameraType().isEmpty())
         details << clip->cameraType();
-    details << (clip->hasAudio() ? tr("audio %1 ch %2 kHz %3-bit").arg(clip->audioChannelCount())
-                                       .arg(clip->audioSampleRate() / 1000.0, 0, 'f', 1).arg(clip->audioBitDepth())
-                                 : tr("no audio"));
+    if (!clip->hasAudio())
+        details << tr("no audio");
+    else if (const QString kHz = QString::number(clip->audioSampleRate() / 1000.0, 'f', 1); clip->audioBitDepth() > 0)
+        details << tr("audio %1 ch %2 kHz %3-bit").arg(clip->audioChannelCount()).arg(kHz).arg(clip->audioBitDepth());
+    else   // compressed audio has no bit depth
+        details << tr("audio %1 ch %2 kHz").arg(clip->audioChannelCount()).arg(kHz);
     if (clip->hasSidecar())
         details << tr("sidecar");
     m_clipLabel->setText(QStringLiteral("<b>%1</b>&nbsp;&nbsp;%2").arg(QFileInfo(clip->path()).fileName().toHtmlEscaped(),
@@ -1348,8 +1351,10 @@ void MainWindow::showClipInfo()
                         {tr("Rec.709 preview"), m_clip->canPreviewRec709() ? m_clip->rec709Description() : tr("not available")},
                         {tr("Sidecar"), m_clip->hasSidecar() ? tr("yes") : tr("no")}};
     if (m_clip->hasAudio())
-        general.insert(tr("Audio"), tr("%1 ch, %2 Hz, %3-bit").arg(m_clip->audioChannelCount())
-                                        .arg(m_clip->audioSampleRate()).arg(m_clip->audioBitDepth()));
+        general.insert(tr("Audio"), m_clip->audioBitDepth() > 0
+                                        ? tr("%1 ch, %2 Hz, %3-bit").arg(m_clip->audioChannelCount())
+                                              .arg(m_clip->audioSampleRate()).arg(m_clip->audioBitDepth())
+                                        : tr("%1 ch, %2 Hz").arg(m_clip->audioChannelCount()).arg(m_clip->audioSampleRate()));
     addSection(tr("DarnToc"), general);
     addSection(tr("Clip"), m_clip->clipMetadata());
 
