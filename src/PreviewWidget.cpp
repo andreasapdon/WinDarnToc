@@ -21,7 +21,7 @@ PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent)
     m_info = overlay(QStringLiteral("background: rgba(0, 0, 0, 191); color: white; border-radius: 12px; padding: 16px;"));
     m_info->setTextFormat(Qt::RichText);
     m_badge = overlay(QStringLiteral("background: rgba(0, 0, 0, 153); color: white; border-radius: 14px; "
-                                     "padding: 4px 12px; font-size: 12pt;"));
+                                     "padding: 4px 12px; font-size: 13pt;"));
     m_badge->setTextFormat(Qt::RichText);
 
     m_noteTimer.setSingleShot(true);
@@ -62,8 +62,10 @@ void PreviewWidget::setInfo(const QString &html)
 
 void PreviewWidget::setBadge(const QString &html)
 {
-    m_badge->setText(html);
     m_badge->setVisible(!html.isEmpty());
+    if (html.isEmpty())
+        return;
+    m_badge->setText(html);
     placeBadge();
 }
 
@@ -78,7 +80,8 @@ void PreviewWidget::resizeEvent(QResizeEvent *event)
     QWidget::resizeEvent(event);
     if (m_note->isVisible())
         placeNote();
-    placeBadge();
+    if (!m_badge->isHidden())
+        placeBadge();
 }
 
 void PreviewWidget::setImage(const QImage &image)

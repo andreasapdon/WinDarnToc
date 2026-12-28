@@ -52,6 +52,7 @@ public:
             std::lock_guard<std::mutex> lock(m_lock);
             m_generation++;
             m_ring.clear();
+            m_boost.restart();
             m_pos = start;
             m_step = step;
             m_limit = limit;
@@ -94,7 +95,7 @@ protected:
                 float left = m_ring[0], right = m_ring[1];
                 m_ring.pop_front();
                 m_ring.pop_front();
-                m_boost.process(left, right);   // here, not when queued, so a change is heard at once
+                m_boost.process(left, right);
                 writeFrame(data + f * frameBytes, left, right);
             }
         }
@@ -218,7 +219,7 @@ private:
 
     std::shared_ptr<Clip> m_clip;
     QAudioFormat m_format;
-    SoundBoost m_boost;
+    SoundBoost m_boost;   // applied as the sound goes out, so a change isn't held up by what's queued
     int m_outRate = 48000;
     int m_outChannels = 2;
     int m_bytesPerSample = 4;
@@ -306,12 +307,9 @@ void AudioPlayer::stop()
     m_generator->end();
 }
 
+void AudioPlayer::setBoost(float decibels) { m_generator->setBoost(decibels); }
+
 void AudioPlayer::setMuted(bool muted)
 {
     m_sink->setVolume(muted ? 0.0 : 1.0);
-}
-
-void AudioPlayer::setBoost(float decibels)
-{
-    m_generator->setBoost(decibels);
 }

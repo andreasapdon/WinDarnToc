@@ -11,59 +11,51 @@
 #include <shlwapi.h>
 
 namespace {
-/// Explorer's order: numbers in names count as numbers, so clip 9 comes before clip 10.
+QString nameOf(const QString &path) { return QFileInfo(path).fileName(); }
+bool sameName(const QString &a, const QString &b) { return a.compare(b, Qt::CaseInsensitive) == 0; }
+
 bool isBefore(const QString &a, const QString &b)
 {
-    const int order = StrCmpLogicalW(reinterpret_cast<LPCWSTR>(a.utf16()), reinterpret_cast<LPCWSTR>(b.utf16()));
-    return order != 0 ? order < 0 : a < b;   // names differing only in a way that order ignores
+    const int order = StrCmpLogicalW(reinterpret_cast<const wchar_t *>(a.utf16()), reinterpret_cast<const wchar_t *>(b.utf16()));
+    return order != 0 ? order < 0 : a < b;   // names differing only in a way Explorer's order ignores
+}
 }
 
-QString nameOf(const QString &path) { return QFileInfo(path).fileName(); }
-}
-
-std::optional<ClipFolder> ClipFolder::containing(const QString &path)
+bool ClipFolder::containing(const QString &path, ClipFolder *out)
 {
-    const QDir dir = QFileInfo(path).absoluteDir();
-    if (!dir.exists() || !dir.isReadable())
-        return std::nullopt;
-
-    QStringList names;
-    for (const QString &name : dir.entryList(QDir::Files, QDir::NoSort)) {   // hidden files are left out
-        const bool macLeftover = name.startsWith(QLatin1Char('.'));          // "._" files macOS leaves on exFAT cards
-        // An export still being written, or left by a crash.
-        const bool partial = QFileInfo(QFileInfo(name).completeBaseName()).suffix().compare(QLatin1String("partial"), Qt::CaseInsensitive) == 0;
-        if (Clip::canOpen(name) && !macLeftover && !partial)
-            names << name;
+    const QDir folder = QFileInfo(path).absoluteDir();
+    if (!folder.exists() || !folder.isReadable())
+        return false;
+    out->clips.clear();
+    for (const QFileInfo &file : folder.entryInfoList(QDir::Files, QDir::NoSort)) {   // leaves out hidden files
+        if (Clip::canOpen(file.filePath())
+            && !file.fileName().startsWith(QLatin1String("._"))   // what macOS leaves on exFAT cards
+            // An export still being written, or left by a crash.
+            && QFileInfo(file.completeBaseName()).suffix().compare(QLatin1String("partial"), Qt::CaseInsensitive) != 0)
+            out->clips << file.absoluteFilePath();
     }
-    std::sort(names.begin(), names.end(), isBefore);
-
-    ClipFolder folder;
-    for (const QString &name : names)
-        folder.m_clips << dir.absoluteFilePath(name);
-    return folder;
+    std::sort(out->clips.begin(), out->clips.end(), [](const QString &a, const QString &b) { return isBefore(nameOf(a), nameOf(b)); });
+    return true;
 }
 
-QStringList ClipFolder::clipsFrom(const QString &path, bool forward) const
+QStringList ClipFolder::from(const QString &path, bool forward) const
 {
     const QString name = nameOf(path);
     QStringList found;
-    for (const QString &clip : m_clips) {
+    for (const QString &clip : clips) {
         const QString other = nameOf(clip);
-        if (other.compare(name, Qt::CaseInsensitive) == 0)
-            continue;
-        if (forward && isBefore(name, other))
-            found.append(clip);
-        else if (!forward && isBefore(other, name))
-            found.prepend(clip);
+        if (!sameName(other, name) && isBefore(name, other) == forward)
+            found << clip;
     }
+    if (!forward)
+        std::reverse(found.begin(), found.end());
     return found;
 }
 
 int ClipFolder::position(const QString &path) const
 {
-    const QString name = nameOf(path);
-    for (int i = 0; i < m_clips.size(); i++)
-        if (nameOf(m_clips[i]).compare(name, Qt::CaseInsensitive) == 0)
+    for (int i = 0; i < clips.size(); i++)
+        if (sameName(nameOf(clips[i]), nameOf(path)))
             return i + 1;
     return 0;
 }

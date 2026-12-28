@@ -33,20 +33,25 @@ struct LutCube
     std::vector<float> brawValues() const;
 };
 
-/// Mixes the channels in linear light, for white balance.
-struct LinearMix
+/// A change of white balance, made to linear light: used by renderPreview when `table` gives linear light.
+struct LightMatrix
 {
-    static constexpr int kEncodedSize = 4097;
+    std::array<std::array<float, 3>, 3> rows{};
+    /// Puts linear light back into the picture's own curve.
+    std::function<float(float)> encode;
 
-    std::array<float, 9> matrix{};      // rows; multiplies linear RGB
-    float low = 0, high = 1;            // the range of linear light the picture can hold
-    /// Linear light back to picture values, spaced evenly in the fourth root, as dark tones need more.
-    std::vector<float> encoded;
+    /// Call once after setting `encode`. Working the curve out for every pixel is slow, so it's looked up.
+    void prepare();
+    LutCube::Rgb apply(const LutCube::Rgb &light) const;
 
-    LutCube::Rgb apply(const LutCube::Rgb &linear) const;
+private:
+    // Indexed by the top bits of the number itself: the same relative precision in shadows and highlights.
+    static constexpr int kShift = 12;
+    static constexpr float kLow = 1.0f / 16384, kHigh = 64;
+    std::vector<float> m_encoded;
+    float encoded(float v) const;
 };
 
 /// Turns a decoded 16-bit frame (Format_RGBA64) into 8 bits for display: each channel goes through
-/// `table` (65536 entries), then the colour through `mix` (`table` then has to give linear light) and
-/// `lut`, if there are any.
-QImage renderPreview(const QImage &source, const std::vector<float> &table, const LinearMix *mix, const LutCube *lut);
+/// `table` (65536 entries), then the colour through `light` and `lut` if there are any.
+QImage renderPreview(const QImage &source, const std::vector<float> &table, const LightMatrix *light, const LutCube *lut);

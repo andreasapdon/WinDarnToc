@@ -86,11 +86,7 @@ qt_add_executable(DarnToc WIN32
     src/PreviewWidget.h src/PreviewWidget.cpp
     src/TimelineWidget.h src/TimelineWidget.cpp
     src/AudioPlayer.h src/AudioPlayer.cpp
-    src/SoundBoost.h
     src/Waveform.h src/Waveform.cpp
-    src/WhiteBalance.h src/WhiteBalance.cpp
-    src/ClipFolder.h src/ClipFolder.cpp
-    src/ClipRatings.h src/ClipRatings.cpp
     src/ClipInfo.h src/ClipInfo.cpp
     src/LutCube.h src/LutCube.cpp
     src/LutLibrary.h src/LutLibrary.cpp
@@ -100,6 +96,10 @@ qt_add_executable(DarnToc WIN32
     src/Dialogs.h src/Dialogs.cpp
     src/TrimHelper.h src/TrimHelper.cpp
     src/Clip.h src/Clip.cpp
+    src/ClipFolder.h src/ClipFolder.cpp
+    src/ClipRatings.h src/ClipRatings.cpp
+    src/WhiteBalance.h src/WhiteBalance.cpp
+    src/SoundBoost.h
     src/braw/BrawClip.h src/braw/BrawClip.cpp
     src/prores/ProResClip.h src/prores/ProResClip.cpp
     src/prores/MovTrim.h src/prores/MovTrim.cpp

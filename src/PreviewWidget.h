@@ -20,7 +20,7 @@ public:
     void hideNote();
     /// Clip Info in the top left corner, as HTML. Empty takes it away.
     void setInfo(const QString &html);
-    /// A small badge in the bottom right corner, as HTML. Empty takes it away.
+    /// The clip's rating in the bottom right corner, as HTML. Empty takes it away.
     void setBadge(const QString &html);
 
 protected:

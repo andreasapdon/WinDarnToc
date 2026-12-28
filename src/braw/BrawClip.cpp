@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -226,7 +227,7 @@ bool adjustFrameAttribute(IBlackmagicRawFrameProcessingAttributes *attributes,
         && SUCCEEDED(attributes->GetFrameAttributeRange(attribute, &low, &high, &readOnly)) && !readOnly
         && number(low, minimum) && number(high, maximum);
     if (ok) {
-        const float wanted = std::min(std::max(change(current), minimum), maximum);
+        const float wanted = std::min(std::max(float(change(current)), minimum), maximum);
         switch (value.vt) {
         case VT_UI4: value.ulVal = ULONG(std::lround(wanted)); break;
         case VT_I2:  value.iVal = SHORT(std::lround(wanted)); break;
@@ -249,14 +250,14 @@ IBlackmagicRawFrameProcessingAttributes *copyFrameAttributes(IBlackmagicRawFrame
         return nullptr;
 
     if (stops != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeExposure,
-                                            [stops](float v) { return v + stops; }))
+                                            [&](float v) { return v + stops; }))
         brawLog(QStringLiteral("preview exposure could not be applied to this frame"));
     // A higher colour temperature setting gives a warmer picture.
     if (balance.warmth != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeWhiteBalanceKelvin,
-                                                     [&balance](float v) { return balance.kelvinFrom(v); }))
+                                                     [&](float v) { return balance.kelvin(std::max(v, 1.0f)); }))
         brawLog(QStringLiteral("preview colour temperature could not be applied to this frame"));
     if (balance.tint != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeWhiteBalanceTint,
-                                                   [&balance](float v) { return v + balance.tint; }))
+                                                   [&](float v) { return v + balance.tint; }))
         brawLog(QStringLiteral("preview tint could not be applied to this frame"));
     return attributes;
 }

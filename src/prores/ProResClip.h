@@ -32,7 +32,7 @@ public:
     QString pipelineName() const override { return QStringLiteral("FFmpeg"); }
 
     // A ProRes file carries no LUT and FFmpeg has no Rec.709 conversion for log, so apart from exposure
-    // the preview is shown as recorded unless the user picks a LUT of their own.
+    // and white balance the preview is shown as recorded unless the user picks a LUT of their own.
     bool canPreviewRec709() const override { return false; }
     bool hasLUT() const override { return false; }
     QString lutMode() const override { return {}; }

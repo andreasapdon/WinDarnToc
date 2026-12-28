@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <thread>
 
 namespace {
@@ -181,21 +182,42 @@ std::vector<float> LutCube::brawValues() const
     return out;
 }
 
-LutCube::Rgb LinearMix::apply(const LutCube::Rgb &linear) const
+static quint32 bitsOf(float v)
+{
+    quint32 bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    return bits;
+}
+
+void LightMatrix::prepare()
+{
+    const quint32 first = bitsOf(kLow) >> kShift, last = bitsOf(kHigh) >> kShift;
+    m_encoded.resize(last - first);
+    for (quint32 i = first; i < last; i++) {
+        const quint32 bits = (i << kShift) | (1u << (kShift - 1));   // the middle of the slot
+        float v;
+        std::memcpy(&v, &bits, sizeof v);
+        m_encoded[i - first] = encode(v);
+    }
+}
+
+float LightMatrix::encoded(float v) const
+{
+    // Below the table is near black (or, after the matrix, less than nothing). Above it is far past white.
+    if (!(v >= kLow && v < kHigh))
+        return encode(v);
+    return m_encoded[(bitsOf(v) >> kShift) - (bitsOf(kLow) >> kShift)];
+}
+
+LutCube::Rgb LightMatrix::apply(const LutCube::Rgb &light) const
 {
     LutCube::Rgb out;
-    for (int c = 0; c < 3; c++) {
-        const float *row = matrix.data() + c * 3;
-        const float light = row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2];
-        const float t = std::clamp((light - low) / (high - low), 0.0f, 1.0f);
-        const float x = std::sqrt(std::sqrt(t)) * float(kEncodedSize - 1);
-        const int i = std::min(int(x), kEncodedSize - 2);
-        out[c] = encoded[size_t(i)] + (encoded[size_t(i) + 1] - encoded[size_t(i)]) * (x - float(i));
-    }
+    for (int c = 0; c < 3; c++)
+        out[c] = encoded(rows[c][0] * light[0] + rows[c][1] * light[1] + rows[c][2] * light[2]);
     return out;
 }
 
-QImage renderPreview(const QImage &source, const std::vector<float> &table, const LinearMix *mix, const LutCube *lut)
+QImage renderPreview(const QImage &source, const std::vector<float> &table, const LightMatrix *light, const LutCube *lut)
 {
     QImage out(source.size(), QImage::Format_RGBA8888);
     if (out.isNull())
@@ -211,8 +233,8 @@ QImage renderPreview(const QImage &source, const std::vector<float> &table, cons
             uchar *px = bits + y * stride;
             for (int x = 0; x < width; x++, in += 4, px += 4) {
                 LutCube::Rgb v{table[in[0]], table[in[1]], table[in[2]]};
-                if (mix)
-                    v = mix->apply(v);
+                if (light)
+                    v = light->apply(v);
                 if (lut)
                     v = lut->value(v);
                 px[0] = toByte(v[0]);
