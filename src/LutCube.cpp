@@ -181,7 +181,21 @@ std::vector<float> LutCube::brawValues() const
     return out;
 }
 
-QImage renderPreview(const QImage &source, const std::vector<float> &table, const LutCube *lut)
+LutCube::Rgb LinearMix::apply(const LutCube::Rgb &linear) const
+{
+    LutCube::Rgb out;
+    for (int c = 0; c < 3; c++) {
+        const float *row = matrix.data() + c * 3;
+        const float light = row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2];
+        const float t = std::clamp((light - low) / (high - low), 0.0f, 1.0f);
+        const float x = std::sqrt(std::sqrt(t)) * float(kEncodedSize - 1);
+        const int i = std::min(int(x), kEncodedSize - 2);
+        out[c] = encoded[size_t(i)] + (encoded[size_t(i) + 1] - encoded[size_t(i)]) * (x - float(i));
+    }
+    return out;
+}
+
+QImage renderPreview(const QImage &source, const std::vector<float> &table, const LinearMix *mix, const LutCube *lut)
 {
     QImage out(source.size(), QImage::Format_RGBA8888);
     if (out.isNull())
@@ -197,6 +211,8 @@ QImage renderPreview(const QImage &source, const std::vector<float> &table, cons
             uchar *px = bits + y * stride;
             for (int x = 0; x < width; x++, in += 4, px += 4) {
                 LutCube::Rgb v{table[in[0]], table[in[1]], table[in[2]]};
+                if (mix)
+                    v = mix->apply(v);
                 if (lut)
                     v = lut->value(v);
                 px[0] = toByte(v[0]);

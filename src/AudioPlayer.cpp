@@ -2,6 +2,7 @@
 
 #include "Log.h"
 #include "Clip.h"
+#include "SoundBoost.h"
 
 #include <QAudioDevice>
 #include <QAudioSink>
@@ -24,7 +25,7 @@ class AudioPlayer::Generator : public QIODevice
 {
 public:
     Generator(std::shared_ptr<Clip> clip, const QAudioFormat &format)
-        : m_clip(std::move(clip)), m_format(format)
+        : m_clip(std::move(clip)), m_format(format), m_boost(format.sampleRate())
     {
         m_outRate = format.sampleRate();
         m_outChannels = format.channelCount();
@@ -72,6 +73,8 @@ public:
         m_ring.clear();
     }
 
+    void setBoost(float decibels) { m_boost.setDecibels(decibels); }
+
     bool isSequential() const override { return true; }
     qint64 bytesAvailable() const override { return 1 << 20; }   // never "out of data": silence fills gaps
 
@@ -88,9 +91,10 @@ protected:
             const qint64 available = qint64(m_ring.size() / 2);
             const qint64 n = qMin(frames, available);
             for (qint64 f = 0; f < n; f++) {
-                const float left = m_ring[0], right = m_ring[1];
+                float left = m_ring[0], right = m_ring[1];
                 m_ring.pop_front();
                 m_ring.pop_front();
+                m_boost.process(left, right);   // here, not when queued, so a change is heard at once
                 writeFrame(data + f * frameBytes, left, right);
             }
         }
@@ -214,6 +218,7 @@ private:
 
     std::shared_ptr<Clip> m_clip;
     QAudioFormat m_format;
+    SoundBoost m_boost;
     int m_outRate = 48000;
     int m_outChannels = 2;
     int m_bytesPerSample = 4;
@@ -304,4 +309,9 @@ void AudioPlayer::stop()
 void AudioPlayer::setMuted(bool muted)
 {
     m_sink->setVolume(muted ? 0.0 : 1.0);
+}
+
+void AudioPlayer::setBoost(float decibels)
+{
+    m_generator->setBoost(decibels);
 }

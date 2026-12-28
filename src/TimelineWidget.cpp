@@ -59,6 +59,7 @@ void TimelineWidget::setThumbnail(int index, const QImage &image)
 }
 
 void TimelineWidget::setWaveform(const QVector<float> &peaks) { m_waveform = peaks; update(); }
+void TimelineWidget::setWaveformBoost(float decibels) { m_waveformBoost = decibels; update(); }
 void TimelineWidget::setQueuedRanges(const QVector<std::pair<int, int>> &ranges) { m_queued = ranges; update(); }
 
 int TimelineWidget::stripsHeight() const
@@ -158,7 +159,7 @@ void TimelineWidget::paintEvent(QPaintEvent *)
         p.restore();
     }
 
-    // Waveform: one column per pixel, louder is taller, red marks clipping.
+    // Waveform: one column per pixel, louder is taller, red marks clipping in the recording.
     if (m_hasAudio) {
         const QRectF wave(r.left(), kStripHeight + kGap, r.width(), kWaveformHeight);
         QPainterPath clip;
@@ -180,7 +181,7 @@ void TimelineWidget::paintEvent(QPaintEvent *)
                     peak = std::max(peak, m_waveform[b]);
                 if (peak <= 0)
                     continue;
-                const double h = std::max(double(Waveform::displayLevel(peak)) * wave.height(), 1.0);
+                const double h = std::max(double(Waveform::displayLevel(peak, m_waveformBoost)) * wave.height(), 1.0);
                 p.fillRect(QRectF(wave.left() + col, mid - h / 2, 1, h),
                            peak >= 0.98f ? QColor(230, 40, 40) : QColor(40, 200, 40, 217));
             }

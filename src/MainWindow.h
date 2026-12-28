@@ -2,6 +2,7 @@
 
 #include "Queue.h"
 #include "Clip.h"
+#include "ClipRatings.h"
 #include "LutLibrary.h"
 
 #include <QElapsedTimer>
@@ -17,6 +18,7 @@
 #include <memory>
 
 class AudioPlayer;
+class ClipFolder;
 struct ExportJob;
 class ExportProgressDialog;
 class Exporter;
@@ -41,8 +43,10 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    /// `then` runs once the clip is open, unless another open replaced this one.
-    void openClip(const QString &path, std::function<void()> then = {});
+    /// `then` runs once the clip is open, unless another open replaced this one. `onFailure` runs instead
+    /// if it can't be opened; without it, the reason is shown.
+    void openClip(const QString &path, std::function<void()> then = {}, std::function<void(const QString &error)> onFailure = {},
+                  bool checkFileDate = true);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -57,9 +61,22 @@ private:
     void buildUi();
     QToolButton *makeTransportButton(QStyle::StandardPixmap icon, const QString &tip);
     void presentOpenDialog();
-    void install(std::shared_ptr<Clip> clip);
+    void install(std::shared_ptr<Clip> clip, const QString &ratingKey);
     void updateControls();
     void updateLabels();
+
+    // Next and previous clip in the folder
+    void openAdjacentClip(bool forward);
+    void takeNextClipStep();
+    void openFirstOf(const QStringList &candidates, const ClipFolder &folder, bool forward, const QStringList &skipped = {});
+
+    // Keep, discard and stars
+    QWidget *buildRatingBar();
+    void toggleMark(ClipRating::Mark mark);
+    void setStars(int stars);
+    void setRating(const ClipRating &rating);
+    void showRating();
+    void saveRatingsList();
 
     // Navigation
     void seek(int frame);
@@ -83,6 +100,11 @@ private:
     bool isPlaying() const { return m_playRate != 0; }
     bool isSlowShuttle() const { return isPlaying() && std::abs(m_playRate) < 1; }
     void setMuted(bool muted);
+    void buildSoundBoostPopup();
+    void setSoundBoost(int decibels);
+    void nudgeSoundBoost(bool up);
+    void showSoundBoost();
+    QString soundBoostText() const;
     void endSlowShuttle();
 
     // Preview
@@ -115,6 +137,11 @@ private:
     void setPreviewExposure(float stops);
     void previewExposureSettled();
     void showPreviewExposure();
+    void setWhiteBalance(const WhiteBalance &balance);
+    void nudgeWhiteBalance(bool tint, bool up);
+    void readShotKelvin();
+    QString warmthText() const;
+    QWidget *makeKeepSettingsBox(QWidget *parent);
     void requestFrame(int frame);
     void decodeNext();
     void generateThumbnails(bool keepingOld = false);
@@ -158,6 +185,12 @@ private:
     std::unique_ptr<AudioPlayer> m_audio;
     int m_openGeneration = 0;
     QString m_openingName;
+    QString m_requestedPath;       // the clip last asked for, which may still be opening: Next and Previous go from here
+    QList<bool> m_clipSteps;       // Next (true) and Previous presses still to be done
+    bool m_isListingFolder = false;
+
+    RatingLibrary m_ratings;
+    QString m_ratingKey;
 
     int m_currentFrame = 0;
     int m_inFrame = 0;
@@ -190,6 +223,7 @@ private:
 
     // Playback
     static constexpr int kMaxExposure = 5;   // stops either way
+    static constexpr int kSoundBoostStep = 3;
     static constexpr int kThumbnailCount = 16;
     static constexpr int kWaveformBins = 4000;
     static constexpr double kMaxShuttleSpeed = 8.0;
@@ -199,6 +233,7 @@ private:
     QElapsedTimer m_playClock;
     QTimer m_playTimer;
     bool m_muted = false;
+    int m_soundBoost = 0;    // extra preview volume in dB. A clip without sound leaves a kept value alone.
     bool m_kHeld = false;
     int m_slowKey = 0;        // Qt::Key_J or Key_L while held with K
     QTimer m_slowTimer;
@@ -234,7 +269,29 @@ private:
     QLabel *m_exposureValue = nullptr;
     QPushButton *m_exposureReset = nullptr;
     QTimer m_exposureSettle;
-    bool m_exposureOpens = true;           // false when the press just closed the popup
+    QSlider *m_warmthSlider = nullptr;
+    QLabel *m_warmthValue = nullptr;
+    QPushButton *m_warmthReset = nullptr;
+    QSlider *m_tintSlider = nullptr;
+    QLabel *m_tintValue = nullptr;
+    QPushButton *m_tintReset = nullptr;
+    QLabel *m_balanceNote = nullptr;
+    float m_shotKelvin = 0;                // the temperature a Blackmagic RAW clip was shot at, once read
+    QAction *m_keepSettingsAction = nullptr;
+    QPushButton *m_boostButton = nullptr;
+    QFrame *m_boostPopup = nullptr;
+    QSlider *m_boostSlider = nullptr;
+    QLabel *m_boostValue = nullptr;
+    QPushButton *m_boostReset = nullptr;
+    QToolButton *m_previousClipButton = nullptr;
+    QToolButton *m_nextClipButton = nullptr;
+    QAction *m_previousClipAction = nullptr;
+    QAction *m_nextClipAction = nullptr;
+    QAction *m_saveRatingsAction = nullptr;
+    QWidget *m_ratingBar = nullptr;
+    QToolButton *m_keepButton = nullptr;
+    QToolButton *m_discardButton = nullptr;
+    QList<QToolButton *> m_starButtons;
     QPushButton *m_infoButton = nullptr;
     QToolButton *m_goInButton = nullptr;
     QToolButton *m_backButton = nullptr;

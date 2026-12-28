@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(DarnToc VERSION 1.8.1 LANGUAGES C CXX)
+project(DarnToc VERSION 2.0.0 LANGUAGES C CXX)
 
 # As shown to people: 1.7, not 1.7.0. (The project version keeps three parts for the Windows resource.)
 string(REGEX REPLACE "\\.0$" "" DARNTOC_VERSION "${PROJECT_VERSION}")
@@ -86,7 +86,11 @@ qt_add_executable(DarnToc WIN32
     src/PreviewWidget.h src/PreviewWidget.cpp
     src/TimelineWidget.h src/TimelineWidget.cpp
     src/AudioPlayer.h src/AudioPlayer.cpp
+    src/SoundBoost.h
     src/Waveform.h src/Waveform.cpp
+    src/WhiteBalance.h src/WhiteBalance.cpp
+    src/ClipFolder.h src/ClipFolder.cpp
+    src/ClipRatings.h src/ClipRatings.cpp
     src/ClipInfo.h src/ClipInfo.cpp
     src/LutCube.h src/LutCube.cpp
     src/LutLibrary.h src/LutLibrary.cpp
@@ -114,7 +118,7 @@ target_compile_definitions(DarnToc PRIVATE
     DARNTOC_VERSION="${DARNTOC_VERSION}"
     BRAW_SDK_LIB_DIR="${BRAW_LIB_DIR}"
     BRAW_SDK_VERSION="${BRAW_SDK_VERSION}")
-target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut32 version dbghelp dwmapi
+target_link_libraries(DarnToc PRIVATE Qt6::Widgets Qt6::Multimedia ole32 oleaut32 version dbghelp dwmapi shlwapi
     "${FFMPEG_DIR}/lib/avcodec.lib" "${FFMPEG_DIR}/lib/avformat.lib" "${FFMPEG_DIR}/lib/avutil.lib"
     "${FFMPEG_DIR}/lib/swresample.lib" "${FFMPEG_DIR}/lib/swscale.lib")
 

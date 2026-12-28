@@ -27,6 +27,8 @@ public:
     void play(int fromFrame, int toFrame, double frameRate, double rate);
     void stop();
     void setMuted(bool muted);
+    /// Preview gain in decibels, heard at once even while playing.
+    void setBoost(float decibels);
 
     class Generator;
 

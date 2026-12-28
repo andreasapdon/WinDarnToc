@@ -19,5 +19,6 @@ void scan(const std::shared_ptr<Clip> &clip, int bins, const std::shared_ptr<std
           const std::function<void(const QVector<float> &peaks)> &update);
 
 /// Height of a peak (0…1) on a decibel scale from −48 dB, so quiet sound still shows next to a clap.
-float displayLevel(float peak);
+/// `boost` is the preview's extra volume in dB.
+float displayLevel(float peak, float boost = 0);
 }

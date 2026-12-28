@@ -272,6 +272,35 @@ static std::vector<float> exposureTable(float stops, Curve curve)
     return table;
 }
 
+/// What each 16-bit value amounts to in linear light, for LinearMix.
+static std::vector<float> linearTable(Curve curve)
+{
+    std::vector<float> table(65536);
+    for (int i = 0; i < 65536; i++)
+        table[size_t(i)] = float(toLinear(i / 65535.0, curve));
+    return table;
+}
+
+/// Exposure and white balance together.
+static LinearMix linearMix(float stops, const WhiteBalance &balance, Curve curve, WhiteBalance::Primaries primaries)
+{
+    LinearMix mix;
+    const WhiteBalance::Matrix m = balance.matrix(primaries);
+    const double gain = std::exp2(double(stops));
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++)
+            mix.matrix[size_t(r * 3 + c)] = float(m[r][c] * gain);
+    const double low = toLinear(0, curve), high = toLinear(1, curve);
+    mix.low = float(low);
+    mix.high = float(high);
+    mix.encoded.resize(LinearMix::kEncodedSize);
+    for (int i = 0; i < LinearMix::kEncodedSize; i++) {
+        const double t = double(i) / (LinearMix::kEncodedSize - 1);
+        mix.encoded[size_t(i)] = float(fromLinear(low + (high - low) * t * t * t * t, curve));
+    }
+    return mix;
+}
+
 struct ProResClip::Impl
 {
     // Video (preview) reader
@@ -288,6 +317,12 @@ struct ProResClip::Impl
     std::vector<float> exposureTable;       // the last one made, and what for
     float exposureTableStops = 0;
     Curve exposureTableCurve = Curve::Display;
+    std::vector<float> linearTable;         // the same, for a change of white balance
+    LinearMix mix;
+    float mixStops = 0;
+    WhiteBalance mixBalance;
+    Curve mixCurve = Curve::Display;
+    WhiteBalance::Primaries mixPrimaries = WhiteBalance::Primaries::Rec709;
 
     // Audio reader (its own file handle, so playback doesn't disturb the preview)
     Input audio;
@@ -531,12 +566,13 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
     }
     if (sent && r >= 0) {
         const float stops = previewExposure();
+        const WhiteBalance balance = previewWhiteBalance();
         std::shared_ptr<const LutCube> lut;
         if (previewLook() == PreviewLook::UserLUT) {
             std::lock_guard<std::mutex> lutLock(m_lutLock);
             lut = m_userLUT;
         }
-        const bool process = stops != 0 || lut;   // in 16 bits, so brightened shadows and log don't band
+        const bool process = stops != 0 || !balance.isNone() || lut;   // in 16 bits, so brightened shadows and log don't band
         const int divisor = 1 << int(scale);
         const int w = std::max(frame->width / divisor, 2), h = std::max(frame->height / divisor, 2);
         d->sws = sws_getCachedContext(d->sws, frame->width, frame->height, AVPixelFormat(frame->format), w, h,
@@ -553,12 +589,28 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
             if (process) {
                 const Curve curve = frame->color_trc == AVCOL_TRC_LINEAR ? Curve::Linear
                                     : m_isRaw || m_isAppleLog ? Curve::AppleLog : Curve::Display;
-                if (d->exposureTable.empty() || d->exposureTableStops != stops || d->exposureTableCurve != curve) {
-                    d->exposureTable = exposureTable(stops, curve);
-                    d->exposureTableStops = stops;
-                    d->exposureTableCurve = curve;
+                if (balance.isNone()) {
+                    if (d->exposureTable.empty() || d->exposureTableStops != stops || d->exposureTableCurve != curve) {
+                        d->exposureTable = exposureTable(stops, curve);
+                        d->exposureTableStops = stops;
+                        d->exposureTableCurve = curve;
+                    }
+                    image = renderPreview(image, d->exposureTable, nullptr, lut.get());
+                } else {
+                    const auto primaries = curve == Curve::AppleLog || frame->color_primaries == AVCOL_PRI_BT2020
+                                               ? WhiteBalance::Primaries::Rec2020 : WhiteBalance::Primaries::Rec709;
+                    if (d->linearTable.empty() || d->mixCurve != curve)
+                        d->linearTable = linearTable(curve);
+                    if (d->mix.encoded.empty() || d->mixStops != stops || d->mixBalance != balance
+                        || d->mixCurve != curve || d->mixPrimaries != primaries) {
+                        d->mix = linearMix(stops, balance, curve, primaries);
+                        d->mixStops = stops;
+                        d->mixBalance = balance;
+                        d->mixCurve = curve;
+                        d->mixPrimaries = primaries;
+                    }
+                    image = renderPreview(image, d->linearTable, &d->mix, lut.get());
                 }
-                image = renderPreview(image, d->exposureTable, lut.get());
             }
             if (m_rotation != 0)
                 image = image.transformed(QTransform().rotate(m_rotation));

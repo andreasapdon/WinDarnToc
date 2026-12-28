@@ -203,35 +203,61 @@ void addFrameAttributes(IBlackmagicRawFrame *frame, QVariantMap &map)
     attributes->Release();
 }
 
-/// The frame's own processing settings (including any sidecar's) with `stops` added to the exposure,
-/// kept within the range the SDK allows. Null if the exposure can't be changed. Caller releases.
-IBlackmagicRawFrameProcessingAttributes *copyFrameAttributes(IBlackmagicRawFrame *frame, float stops)
+/// Sets a numeric frame attribute to `change(current)`, kept within the range the SDK allows.
+template <typename Change>
+bool adjustFrameAttribute(IBlackmagicRawFrameProcessingAttributes *attributes,
+                          BlackmagicRawFrameProcessingAttribute attribute, Change change)
 {
-    IBlackmagicRawFrameProcessingAttributes *attributes = nullptr;
-    if (FAILED(frame->CloneFrameProcessingAttributes(&attributes)) || attributes == nullptr)
-        return nullptr;
-
-    const auto exposure = blackmagicRawFrameProcessingAttributeExposure;
+    const auto number = [](const VARIANT &v, float &out) {
+        switch (v.vt) {
+        case VT_R4:  out = v.fltVal; return true;
+        case VT_UI4: out = float(v.ulVal); return true;
+        case VT_I2:  out = float(v.iVal); return true;
+        default:     return false;
+        }
+    };
     VARIANT value, low, high;
     VariantInit(&value);
     VariantInit(&low);
     VariantInit(&high);
     BOOL readOnly = FALSE;
-    bool ok = SUCCEEDED(attributes->GetFrameAttribute(exposure, &value)) && value.vt == VT_R4
-        && SUCCEEDED(attributes->GetFrameAttributeRange(exposure, &low, &high, &readOnly)) && !readOnly
-        && low.vt == VT_R4 && high.vt == VT_R4;
+    float current = 0, minimum = 0, maximum = 0;
+    bool ok = SUCCEEDED(attributes->GetFrameAttribute(attribute, &value)) && number(value, current)
+        && SUCCEEDED(attributes->GetFrameAttributeRange(attribute, &low, &high, &readOnly)) && !readOnly
+        && number(low, minimum) && number(high, maximum);
     if (ok) {
-        value.fltVal = std::min(std::max(value.fltVal + stops, low.fltVal), high.fltVal);
-        ok = SUCCEEDED(attributes->SetFrameAttribute(exposure, &value));
+        const float wanted = std::min(std::max(change(current), minimum), maximum);
+        switch (value.vt) {
+        case VT_UI4: value.ulVal = ULONG(std::lround(wanted)); break;
+        case VT_I2:  value.iVal = SHORT(std::lround(wanted)); break;
+        default:     value.fltVal = wanted; break;
+        }
+        ok = SUCCEEDED(attributes->SetFrameAttribute(attribute, &value));
     }
     VariantClear(&value);
     VariantClear(&low);
     VariantClear(&high);
+    return ok;
+}
 
-    if (!ok) {
-        attributes->Release();
+/// The frame's own processing settings (including any sidecar's) with the preview's exposure and white
+/// balance changes made to them. Null if they can't be read. Caller releases.
+IBlackmagicRawFrameProcessingAttributes *copyFrameAttributes(IBlackmagicRawFrame *frame, float stops, const WhiteBalance &balance)
+{
+    IBlackmagicRawFrameProcessingAttributes *attributes = nullptr;
+    if (FAILED(frame->CloneFrameProcessingAttributes(&attributes)) || attributes == nullptr)
         return nullptr;
-    }
+
+    if (stops != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeExposure,
+                                            [stops](float v) { return v + stops; }))
+        brawLog(QStringLiteral("preview exposure could not be applied to this frame"));
+    // A higher colour temperature setting gives a warmer picture.
+    if (balance.warmth != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeWhiteBalanceKelvin,
+                                                     [&balance](float v) { return balance.kelvinFrom(v); }))
+        brawLog(QStringLiteral("preview colour temperature could not be applied to this frame"));
+    if (balance.tint != 0 && !adjustFrameAttribute(attributes, blackmagicRawFrameProcessingAttributeWhiteBalanceTint,
+                                                   [&balance](float v) { return v + balance.tint; }))
+        brawLog(QStringLiteral("preview tint could not be applied to this frame"));
     return attributes;
 }
 
@@ -320,6 +346,7 @@ struct DecodeRequest
     std::function<void(QImage, QString)> completion;
     IBlackmagicRawClipProcessingAttributes *clipAttributes = nullptr;   // optional override, owned
     float exposure = 0;                                                 // extra stops for the preview
+    WhiteBalance balance;                                               // white balance change for the preview
     std::function<void(QVariantMap, bool)> metadataCompletion;
     std::shared_ptr<FrameAttributesWait> wait;
 
@@ -391,10 +418,10 @@ public:
 
         IBlackmagicRawJob *decodeJob = nullptr;
         IBlackmagicRawFrameProcessingAttributes *frameAttributes = nullptr;   // null: the frame's own settings
-        if (SUCCEEDED(result) && request->exposure != 0) {
-            frameAttributes = copyFrameAttributes(frame, request->exposure);
+        if (SUCCEEDED(result) && (request->exposure != 0 || !request->balance.isNone())) {
+            frameAttributes = copyFrameAttributes(frame, request->exposure, request->balance);
             if (frameAttributes == nullptr)
-                brawLog(QStringLiteral("preview exposure could not be applied to this frame"));
+                brawLog(QStringLiteral("preview adjustments could not be applied to this frame"));
         }
         if (SUCCEEDED(result)) result = frame->SetResolutionScale(request->scale);
         if (SUCCEEDED(result)) result = frame->SetResourceFormat(blackmagicRawResourceFormatRGBAU8);
@@ -1011,6 +1038,7 @@ void BrawClip::decodeFrame(quint64 frameIndex, PreviewScale scale, std::function
     request->completion = completion;
     request->clipAttributes = attributes;
     request->exposure = previewExposure();
+    request->balance = previewWhiteBalance();
 
     IBlackmagicRawJob *readJob = nullptr;
     HRESULT result = d->clip->CreateJobReadFrame(frameIndex, &readJob);

@@ -20,6 +20,8 @@ public:
     void hideNote();
     /// Clip Info in the top left corner, as HTML. Empty takes it away.
     void setInfo(const QString &html);
+    /// A small badge in the bottom right corner, as HTML. Empty takes it away.
+    void setBadge(const QString &html);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -27,10 +29,12 @@ protected:
 
 private:
     void placeNote();
+    void placeBadge();
 
     QImage m_image;
     QString m_placeholder;
     QLabel *m_note = nullptr;
     QLabel *m_info = nullptr;
+    QLabel *m_badge = nullptr;
     QTimer m_noteTimer;
 };
