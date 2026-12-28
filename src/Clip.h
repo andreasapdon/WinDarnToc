@@ -5,6 +5,7 @@
 // Completion callbacks may run on any thread: hop to the GUI thread yourself.
 
 #include "LutCube.h"
+#include "WhiteBalance.h"
 
 #include <QImage>
 #include <QString>
@@ -78,6 +79,13 @@ public:
     /// Extra exposure for decoded preview frames, in stops. Never affects trims.
     float previewExposure() const { return m_previewExposure.load(); }
     void setPreviewExposure(float stops) { m_previewExposure.store(stops); }
+    /// Change of white balance for decoded preview frames. Never affects trims.
+    WhiteBalance previewWhiteBalance() const { return {m_previewWarmth.load(), m_previewTint.load()}; }
+    void setPreviewWhiteBalance(const WhiteBalance &balance)
+    {
+        m_previewWarmth.store(balance.warmth);
+        m_previewTint.store(balance.tint);
+    }
 
     virtual bool hasAudio() const = 0;
     virtual quint32 audioSampleRate() const = 0;
@@ -96,4 +104,6 @@ public:
 
 private:
     std::atomic<float> m_previewExposure{0};
+    std::atomic<float> m_previewWarmth{0};
+    std::atomic<float> m_previewTint{0};
 };

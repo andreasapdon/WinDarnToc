@@ -20,6 +20,8 @@ public:
     void setThumbnails(const QVector<QImage> &thumbnails);
     void setThumbnail(int index, const QImage &image);
     void setWaveform(const QVector<float> &peaks);
+    /// The preview's extra volume in dB, so the strip shows the sound as it's heard.
+    void setWaveformBoost(float decibels);
     /// Ranges already in the export queue for this clip (orange marks).
     void setQueuedRanges(const QVector<std::pair<int, int>> &ranges);
     /// Only the filmstrip and waveform, and no mouse: for the picture-only view.
@@ -56,6 +58,7 @@ private:
     int m_current = 0, m_in = 0, m_out = 0;
     QVector<QImage> m_thumbnails;
     QVector<float> m_waveform;
+    float m_waveformBoost = 0;
     QVector<std::pair<int, int>> m_queued;
     Drag m_drag = Drag::None;
 };

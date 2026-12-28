@@ -40,6 +40,7 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
 
     html += topic(tr("Open a clip"),
         para(tr("Press Ctrl+O, or drag a .braw or ProRes .mov file onto the window. You can also right-click a clip in Explorer and choose Open with → DarnToc."))
+        + para(tr("Press Ctrl+→ to open the next clip in the same folder, or Ctrl+← for the previous one, in Explorer's name order. It works in the picture-only view too. Files DarnToc can't open are skipped."))
         + para(tr("Very large clips open quickly. Nothing is copied until you export.")));
 
     html += topic(tr("Find your frames"),
@@ -50,7 +51,14 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
                    tr("Ctrl+G  go to an exact frame or timecode"),
                    tr("J / K / L  shuttle: L plays forward, J backward. Press again for 2×, 4×, 8×. K stops."),
                    tr("Hold K and tap J or L to step one frame. Hold K with J or L to play at half speed, with sound.")})
-        + para(tr("The green strip under the filmstrip is the clip's sound, so you can spot a clap, a word or a bang and scrub straight to it. Red marks where the sound clipped.")));
+        + para(tr("The green strip under the filmstrip is the clip's sound, so you can spot a clap, a word or a bang and scrub straight to it. Red marks where the sound clipped."))
+        + para(tr("If the sound is too quiet to follow, press Y to make it louder or B to make it quieter, or click the dB number beside the mute button. The green strip grows and shrinks to match, and sudden loud noises are held back. It goes back to 0 for each clip, and exported files are not changed.")));
+
+    html += topic(tr("Keep, discard and stars"),
+        para(tr("Press P to mark a clip to keep, or X to discard. Press the same key again to clear it. Press 1 to 5 to give it stars, and 0 to clear them. You can also click them under the picture."))
+        + para(tr("Discard is only a mark: DarnToc never deletes a clip."))
+        + para(tr("Marks and stars are kept on this PC; nothing is written to your cards or clips. DarnToc knows a clip by its name and size, so they're still there if you copy it to another drive, but not if you rename it."))
+        + para(tr("File → Save Ratings List… saves the marked and starred clips in the open clip's folder as a list you can open in Excel.")));
 
     html += topic(tr("Mark In and Out"),
         para(tr("Move to the first frame you want and press I. Move to the last frame and press O. Both frames are included in the trim."))
@@ -84,6 +92,9 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         + para(tr("Press C to flip between the last two LUTs you chose for that kind of footage. The name of the one you're seeing appears over the picture."))
         + para(tr("The 1/2 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution."))
         + para(tr("The sun button brightens or darkens the preview by up to 5 stops, for clips too dark or bright to judge. It goes back to 0 for each clip you open. Exported files are not changed."))
+        + para(tr("If a clip was shot at the wrong white balance, the sun button also has temperature and tint. T makes the preview warmer and V cooler; Shift+T makes it more magenta and Shift+V greener. Exported files are not changed."))
+        + para(tr("For Blackmagic RAW this changes the clip's own white balance setting, and DarnToc shows the temperature in kelvin. ProRes has no such setting, so there it's an approximation, for viewing only."))
+        + para(tr("Exposure, temperature, tint and volume go back to 0 for each clip. To go through several similar clips, choose View → Keep Exposure, Colour and Volume for Next Clip, or tick it under the sun or dB button. DarnToc remembers your choice."))
         + para(tr("ProRes clips are shown as recorded until you choose a LUT, so log footage such as Apple Log looks flat. Your own LUTs can't be used on ProRes RAW."))
         + para(tr("Press M to mute or unmute playback sound.")));
 
@@ -103,6 +114,9 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
 
     const QList<std::pair<QString, QString>> keys{
         {QStringLiteral("Ctrl+O"), tr("Open a clip")},
+        {QStringLiteral("Ctrl+← / →"), tr("Previous / next clip in the folder")},
+        {QStringLiteral("P / X"), tr("Mark to keep / discard")},
+        {QStringLiteral("1–5 / 0"), tr("Give stars / clear them")},
         {tr("Space"), tr("Play / pause")},
         {QStringLiteral("← / →"), tr("Step one frame")},
         {QStringLiteral("Shift+← / →"), tr("Step ten frames")},
@@ -112,12 +126,15 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         {QStringLiteral("Ctrl+G"), tr("Go to frame or timecode")},
         {QStringLiteral("I / O"), tr("Set In / Out at the playhead")},
         {QStringLiteral("M"), tr("Mute / unmute")},
+        {QStringLiteral("Y / B"), tr("Preview louder / quieter")},
         {QStringLiteral("Ctrl+E"), tr("Export the current range")},
         {QStringLiteral("A"), tr("Add the range to the queue")},
         {QStringLiteral("Ctrl+Shift+E"), tr("Show / hide the queue")},
         {QStringLiteral("Ctrl+I"), tr("Clip Info")},
         {QStringLiteral("F"), tr("Picture only, full screen (Esc also closes it)")},
         {QStringLiteral("U / N"), tr("Brighten / darken the preview")},
+        {QStringLiteral("T / V"), tr("Preview warmer / cooler")},
+        {QStringLiteral("Shift+T / V"), tr("Preview more magenta / greener")},
         {QStringLiteral("D"), tr("LUT or Rec.709 preview off / on")},
         {QStringLiteral("C"), tr("Flip between the last two LUTs")},
         {QStringLiteral("H / F1"), tr("This help (H or Esc closes it)")},

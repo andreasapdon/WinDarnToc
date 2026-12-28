@@ -47,8 +47,8 @@ void Waveform::scan(const std::shared_ptr<Clip> &clip, int bins, const std::shar
     }
 }
 
-float Waveform::displayLevel(float peak)
+float Waveform::displayLevel(float peak, float boost)
 {
-    const float db = 20.0f * std::log10(std::max(peak, 1e-5f));
+    const float db = 20.0f * std::log10(std::max(peak, 1e-5f)) + boost;
     return std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f);
 }

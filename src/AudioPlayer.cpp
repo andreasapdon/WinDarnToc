@@ -2,6 +2,7 @@
 
 #include "Log.h"
 #include "Clip.h"
+#include "SoundBoost.h"
 
 #include <QAudioDevice>
 #include <QAudioSink>
@@ -24,7 +25,7 @@ class AudioPlayer::Generator : public QIODevice
 {
 public:
     Generator(std::shared_ptr<Clip> clip, const QAudioFormat &format)
-        : m_clip(std::move(clip)), m_format(format)
+        : m_clip(std::move(clip)), m_format(format), m_boost(format.sampleRate())
     {
         m_outRate = format.sampleRate();
         m_outChannels = format.channelCount();
@@ -51,6 +52,7 @@ public:
             std::lock_guard<std::mutex> lock(m_lock);
             m_generation++;
             m_ring.clear();
+            m_boost.restart();
             m_pos = start;
             m_step = step;
             m_limit = limit;
@@ -72,6 +74,8 @@ public:
         m_ring.clear();
     }
 
+    void setBoost(float decibels) { m_boost.setDecibels(decibels); }
+
     bool isSequential() const override { return true; }
     qint64 bytesAvailable() const override { return 1 << 20; }   // never "out of data": silence fills gaps
 
@@ -88,9 +92,10 @@ protected:
             const qint64 available = qint64(m_ring.size() / 2);
             const qint64 n = qMin(frames, available);
             for (qint64 f = 0; f < n; f++) {
-                const float left = m_ring[0], right = m_ring[1];
+                float left = m_ring[0], right = m_ring[1];
                 m_ring.pop_front();
                 m_ring.pop_front();
+                m_boost.process(left, right);
                 writeFrame(data + f * frameBytes, left, right);
             }
         }
@@ -214,6 +219,7 @@ private:
 
     std::shared_ptr<Clip> m_clip;
     QAudioFormat m_format;
+    SoundBoost m_boost;   // applied as the sound goes out, so a change isn't held up by what's queued
     int m_outRate = 48000;
     int m_outChannels = 2;
     int m_bytesPerSample = 4;
@@ -300,6 +306,8 @@ void AudioPlayer::stop()
     m_sink->stop();
     m_generator->end();
 }
+
+void AudioPlayer::setBoost(float decibels) { m_generator->setBoost(decibels); }
 
 void AudioPlayer::setMuted(bool muted)
 {

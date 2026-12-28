@@ -6,6 +6,7 @@
 #include "Dialogs.h"
 #include "FileDates.h"
 #include "HelpWindow.h"
+#include "SoundBoost.h"
 #include "Translation.h"
 #include "Exporter.h"
 #include "Log.h"
@@ -18,6 +19,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCursor>
@@ -40,13 +42,17 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSlider>
+#include <QStandardPaths>
 #include <QStatusBar>
+#include <QStorageInfo>
 #include <QThreadPool>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -59,7 +65,63 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+/// The clip's name in bold, then its details, shortened with "…" to fit. A plain label would keep the window
+/// wide enough for all of it, which pushes the window off a small screen when the export queue is shown.
+class ClipLabel : public QLabel
+{
+public:
+    using QLabel::QLabel;
+    void setClip(const QString &name, const QString &details)
+    {
+        m_name = name;
+        m_details = details;
+        setToolTip(name + QLatin1Char('\n') + details);
+        update();
+    }
+    QSize sizeHint() const override { return {200, fontMetrics().height()}; }
+    QSize minimumSizeHint() const override { return {80, fontMetrics().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (m_name.isEmpty()) {
+            QLabel::paintEvent(event);
+            return;
+        }
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        QFont bold = font();
+        bold.setBold(true);
+        const QFontMetrics boldMetrics(bold);
+        const QString name = boldMetrics.elidedText(m_name, Qt::ElideMiddle, width());
+        p.setFont(bold);
+        p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, name);
+        const int x = boldMetrics.horizontalAdvance(name) + fontMetrics().horizontalAdvance(QStringLiteral("  "));
+        const int room = width() - x;
+        if (room < fontMetrics().horizontalAdvance(QStringLiteral("0000…")))
+            return;
+        p.setFont(font());
+        p.drawText(QRect(x, 0, room, height()), Qt::AlignLeft | Qt::AlignVCenter,
+                   fontMetrics().elidedText(m_details, Qt::ElideRight, room));
+    }
+
+private:
+    QString m_name, m_details;
+};
+
 namespace {
+const QString kSeparator = QStringLiteral("  ·  ");
+
+/// "+20", "−5" or "0".
+QString signedText(double value, int decimals = 0)
+{
+    if (value == 0)
+        return QStringLiteral("0");
+    return (value > 0 ? QStringLiteral("+") : QStringLiteral("−")) + QString::number(std::abs(value), 'f', decimals);
+}
+
+const QString kAdjustedStyle = QStringLiteral("color: #d97706;");   // a preview setting that isn't 0
+
 QString durationText(int frames, double fps)
 {
     if (fps <= 0)
@@ -105,6 +167,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     buildUi();
     buildQueueDock();
     buildMenus();
+    showSoundBoost();
+    showRating();
     setAcceptDrops(true);
     setFocusPolicy(Qt::StrongFocus);
     updateControls();
@@ -156,7 +220,13 @@ void MainWindow::buildUi()
     auto *openButton = new QPushButton(tr("Open…"), central);
     openButton->setToolTip(tr("Open a .braw or ProRes .mov clip (Ctrl+O). You can also drag one onto the window."));
     connect(openButton, &QPushButton::clicked, this, &MainWindow::presentOpenDialog);
-    m_clipLabel = new QLabel(central);
+    m_previousClipButton = makeTransportButton(QStyle::SP_ArrowLeft, tr("Open the previous clip in this folder (Ctrl+←)"));
+    m_previousClipButton->setAccessibleName(tr("Previous Clip"));
+    m_nextClipButton = makeTransportButton(QStyle::SP_ArrowRight, tr("Open the next clip in this folder (Ctrl+→)"));
+    m_nextClipButton->setAccessibleName(tr("Next Clip"));
+    connect(m_previousClipButton, &QToolButton::clicked, this, [this] { openAdjacentClip(false); });
+    connect(m_nextClipButton, &QToolButton::clicked, this, [this] { openAdjacentClip(true); });
+    m_clipLabel = new ClipLabel(central);
     m_infoButton = new QPushButton(tr("Clip Info"), central);
     m_infoButton->setToolTip(tr("Show camera, lens and per-frame metadata for this clip (Ctrl+I)"));
     connect(m_infoButton, &QPushButton::clicked, this, &MainWindow::showClipInfo);
@@ -167,6 +237,8 @@ void MainWindow::buildUi()
     m_queueButton->setCheckable(true);
     m_queueButton->setToolTip(tr("Show or hide the export queue of saved ranges (Ctrl+Shift+E)"));
     top->addWidget(openButton);
+    top->addWidget(m_previousClipButton);
+    top->addWidget(m_nextClipButton);
     top->addWidget(m_clipLabel, 1);
     top->addWidget(m_infoButton);
     top->addWidget(m_addQueueButton);
@@ -202,6 +274,15 @@ void MainWindow::buildUi()
         controls->addWidget(b);
     controls->addWidget(verticalDivider(central));
     controls->addWidget(m_muteButton);
+    m_keepsViewSettings = QSettings().value(QStringLiteral("preview/keepSettings"), false).toBool();
+    m_boostButton = new QPushButton(central);
+    m_boostButton->setAccessibleName(tr("Preview volume"));
+    m_boostButton->setToolTip(tr("Make the preview louder or quieter (Y / B), for clips with very quiet or loud sound. Exported files are not changed."));
+    // Wide enough for any value, so the buttons after it stay put as it changes.
+    m_boostButton->setText(QStringLiteral("+30 dB"));
+    m_boostButton->setFixedWidth(m_boostButton->sizeHint().width());
+    buildBoostPopup();
+    controls->addWidget(m_boostButton);
 
     m_inButton = new QPushButton(tr("Set In (I)"), central);
     m_inButton->setToolTip(tr("Make the current frame the first frame of the trim (I)"));
@@ -233,7 +314,7 @@ void MainWindow::buildUi()
     });
     m_exposureButton = new QPushButton(central);
     m_exposureButton->setAccessibleName(tr("Preview exposure"));
-    m_exposureButton->setToolTip(tr("Brighten or darken the preview (U / N), for very dark or bright clips. Exported files are not changed."));
+    m_exposureButton->setToolTip(tr("Preview exposure (U / N), temperature (T / V) and tint (Shift+T / Shift+V). Exported files are not changed."));
     buildExposurePopup();
     m_exportButton = new QPushButton(tr("Export Trim…"), central);
     m_exportButton->setDefault(true);
@@ -274,6 +355,8 @@ void MainWindow::buildUi()
     readouts->addWidget(m_outLabel);
     readouts->addStretch(1);
     readouts->addWidget(m_durationLabel);
+    readouts->addStretch(1);
+    buildRatingBar(readouts);
 
     // Nothing but the window takes the keyboard, so Space, J/K/L and the arrows always reach it.
     for (QWidget *w : central->findChildren<QWidget *>())
@@ -301,19 +384,21 @@ void MainWindow::presentOpenDialog()
         openClip(path);
 }
 
-void MainWindow::openClip(const QString &path, std::function<void()> then)
+void MainWindow::openClip(const QString &path, std::function<void()> then,
+                          std::function<void(const QString &)> onFailure, bool checkFileDate)
 {
     if (m_exporter->isRunning())
         return;
     stopPlayback();
     const int generation = ++m_openGeneration;
+    m_requestedPath = path;
     m_openingName = QFileInfo(path).fileName();
     Log::info(QStringLiteral("Open requested: %1").arg(m_openingName));
     statusBar()->showMessage(tr("Opening %1…").arg(m_openingName));
     updateControls();
 
     QPointer<MainWindow> self(this);
-    QThreadPool::globalInstance()->start([self, path, generation, then] {
+    QThreadPool::globalInstance()->start([self, path, generation, then, onFailure, checkFileDate] {
         QElapsedTimer timer;
         timer.start();
         Log::info(QStringLiteral("Source: %1").arg(Diagnostics::describeFile(path)));
@@ -322,21 +407,28 @@ void MainWindow::openClip(const QString &path, std::function<void()> then)
         std::shared_ptr<Clip> clip = Clip::open(path, &error);
         Log::setActivity(QString());
         const qint64 ms = timer.elapsed();
-        QMetaObject::invokeMethod(qApp, [self, clip, error, generation, ms, then] {
+        const QString ratingKey = clip ? RatingLibrary::key(path) : QString();
+        QMetaObject::invokeMethod(qApp, [self, clip, error, generation, ms, ratingKey, then, onFailure, checkFileDate] {
             if (!self || generation != self->m_openGeneration)
                 return;
             self->m_openingName.clear();
             if (!clip) {
                 Log::error(QStringLiteral("Open failed: %1").arg(error));
                 self->statusBar()->clearMessage();
-                QMessageBox::warning(self, tr("DarnToc"), error);
+                self->m_requestedPath = self->m_clip ? self->m_clip->path() : QString();
+                if (onFailure)
+                    onFailure(error);
+                else
+                    QMessageBox::warning(self, tr("DarnToc"), error);
                 self->updateControls();
                 return;
             }
             Log::info(QStringLiteral("Opened %1 in %2 ms").arg(QFileInfo(clip->path()).fileName()).arg(ms));
-            self->install(clip);
+            self->install(clip, ratingKey);
             if (then)
                 then();
+            if (!checkFileDate)
+                return;
             // Let the first frame draw before asking.
             const QString openedPath = clip->path();
             QTimer::singleShot(300, self, [self, openedPath] {
@@ -347,17 +439,96 @@ void MainWindow::openClip(const QString &path, std::function<void()> then)
     });
 }
 
-void MainWindow::install(std::shared_ptr<Clip> clip)
+// ---- Next and previous clip ------------------------------------------------------------------
+
+/// Ctrl+→ and Ctrl+←: opens the next or previous clip in the same folder, by name. Files that can't be
+/// opened, such as H.264 .mov files, are passed over.
+void MainWindow::openAdjacentClip(bool forward)
+{
+    if (!m_clip || m_exporter->isRunning())
+        return;
+    if (m_listingFolder) {   // one at a time, so quick presses each count
+        m_waitingSteps << forward;
+        return;
+    }
+    m_listingFolder = true;
+    const QString from = m_requestedPath;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, from, forward] {
+        ClipFolder folder;
+        const bool listed = ClipFolder::containing(from, &folder);
+        const QStringList candidates = folder.from(from, forward);
+        QMetaObject::invokeMethod(qApp, [self, from, forward, listed, folder, candidates] {
+            if (!self)
+                return;
+            self->m_listingFolder = false;
+            if (self->m_requestedPath != from || self->m_exporter->isRunning()) {   // another clip was opened meanwhile
+                self->m_waitingSteps.clear();
+                return;
+            }
+            if (!listed) {
+                self->m_waitingSteps.clear();
+                const QString name = QDir::toNativeSeparators(QFileInfo(from).absolutePath());
+                Log::error(QStringLiteral("Couldn't list the folder %1").arg(name));
+                QMessageBox::warning(self, tr("DarnToc"), tr("Can't find %1. Is its drive connected?").arg(name));
+                return;
+            }
+            self->openFirstOf(candidates, folder, forward);
+            if (!self->m_waitingSteps.isEmpty())
+                self->openAdjacentClip(self->m_waitingSteps.takeFirst());
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::openFirstOf(const QStringList &candidates, const ClipFolder &folder, bool forward, const QStringList &skipped)
+{
+    const QString skippedNote = skipped.isEmpty() ? QString()
+        : kSeparator + (skipped.size() == 1 ? tr("Skipped %1").arg(skipped.first()) : tr("Skipped %1 files").arg(skipped.size()));
+    if (candidates.isEmpty()) {
+        showViewerNote((forward ? tr("Last clip in this folder") : tr("First clip in this folder")) + skippedNote, true);
+        return;
+    }
+    const QString path = candidates.first();
+    const QString name = QFileInfo(path).fileName();
+    // The file date question would interrupt every step through a card from a camera with a wrong clock.
+    // It's still asked when the clip is opened any other way.
+    openClip(path, [this, path, name, folder, skippedNote] {
+        QString note = QStringLiteral("%1 / %2").arg(folder.position(path)).arg(folder.clips.size()) + kSeparator + name + skippedNote;
+        // Kept settings are named, as the picture-only view has no buttons to show them.
+        if (m_clip->previewExposure() != 0)
+            note += kSeparator + m_exposureValue->text();
+        if (!m_clip->previewWhiteBalance().isNone())
+            note += kSeparator + whiteBalanceText();
+        if (m_clip->hasAudio() && m_soundBoost != 0)
+            note += kSeparator + soundBoostText();
+        showViewerNote(note, true);
+    }, [this, candidates, name, folder, forward, skipped](const QString &error) {
+        Log::info(QStringLiteral("Passed over %1: %2").arg(name, error));
+        openFirstOf(candidates.mid(1), folder, forward, skipped + QStringList{name});
+    }, false);
+}
+
+void MainWindow::install(std::shared_ptr<Clip> clip, const QString &ratingKey)
 {
     if (m_backgroundCancel)
         m_backgroundCancel->store(true);
     m_backgroundCancel = std::make_shared<std::atomic<bool>>(false);
 
     m_audio.reset();
+    if (m_keepsViewSettings) {
+        if (m_clip) {
+            clip->setPreviewExposure(m_clip->previewExposure());
+            clip->setPreviewWhiteBalance(m_clip->previewWhiteBalance());
+        }
+    } else {
+        m_soundBoost = 0;
+    }
     m_clip = clip;
+    m_ratingKey = ratingKey;
     m_audio = AudioPlayer::create(clip);
     if (m_audio)
         m_audio->setMuted(m_muted);
+    showSoundBoost();   // also tells the player and the waveform
     m_timecodeCache.clear();
     m_currentFrame = 0;
     m_inFrame = 0;
@@ -365,7 +536,11 @@ void MainWindow::install(std::shared_ptr<Clip> clip)
     m_awaitingFirstFrame = true;
     m_exposureSettle.stop();
     m_exposurePopup->hide();
-    showPreviewExposure();   // back to 0 for each clip opened
+    m_shotKelvin = 0;
+    showPreviewExposure();   // back to 0 for each clip opened, unless the user keeps it
+    readShotKelvin();
+    showRating();
+    m_preview->setPlaceholder(QString());   // not between one clip and the next
     m_preview->setImage(QImage());
     m_timeline->setClip(frameCount(), clip->frameRate(), clip->hasAudio());
     m_timeline->setPositions(0, m_inFrame, m_outFrame);
@@ -384,8 +559,7 @@ void MainWindow::install(std::shared_ptr<Clip> clip)
         details << tr("audio %1 ch %2 kHz").arg(clip->audioChannelCount()).arg(kHz);
     if (clip->hasSidecar())
         details << tr("sidecar");
-    m_clipLabel->setText(QStringLiteral("<b>%1</b>&nbsp;&nbsp;%2").arg(QFileInfo(clip->path()).fileName().toHtmlEscaped(),
-                                                                       details.join(QStringLiteral("  ·  ")).toHtmlEscaped()));
+    m_clipLabel->setClip(QFileInfo(clip->path()).fileName(), details.join(kSeparator));
     if (clip->format() == ClipFormat::Braw)
         statusBar()->showMessage(tr("Blackmagic RAW SDK %1 · %2 decode").arg(BrawClip::sdkVersion(), clip->pipelineName()));
     else
@@ -409,6 +583,14 @@ void MainWindow::updateControls()
                                                        m_goOutButton, m_inButton, m_outButton, m_exportButton})
         w->setEnabled(hasClip && !busy);
     m_muteButton->setVisible(hasClip && m_clip->hasAudio());
+    m_boostButton->setVisible(hasClip && m_clip->hasAudio());
+    // Not while one is opening: stepping quickly through a folder is fine.
+    for (QToolButton *b : {m_previousClipButton, m_nextClipButton})
+        b->setEnabled(hasClip && !m_exporter->isRunning());
+    for (QAction *a : m_folderActions)
+        a->setEnabled(hasClip && !m_exporter->isRunning());
+    for (QPushButton *b : m_starButtons + QList<QPushButton *>{m_keepButton, m_discardButton})
+        b->setEnabled(hasClip);
     m_muteButton->setIcon(style()->standardIcon(m_muted ? QStyle::SP_MediaVolumeMuted : QStyle::SP_MediaVolume));
     m_muteButton->setToolTip(m_muted ? tr("Turn sound back on (M)") : tr("Mute playback (M)"));
     m_infoButton->setEnabled(hasClip);
@@ -651,6 +833,11 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
             return;
         }
     }
+    if (m_clip && mods == Qt::ControlModifier && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right)) {
+        if (once)
+            openAdjacentClip(event->key() == Qt::Key_Right);
+        return;
+    }
     if (!m_clip || m_exporter->isRunning() || mods != Qt::NoModifier) {
         QMainWindow::keyPressEvent(event);
         return;
@@ -700,11 +887,20 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
     case Qt::Key_C:     if (once) flipLook(); return;
     case Qt::Key_U:
     case Qt::Key_N:
-        // Held down, a step every 0.15 s rather than at the keyboard's repeat rate.
-        if (once || !m_lastNudge.isValid() || m_lastNudge.elapsed() > 150) {
-            m_lastNudge.start();
-            nudgePreviewExposure(key == Qt::Key_U);
-        }
+        if (nudgeDue(once)) nudgePreviewExposure(key == Qt::Key_U);
+        return;
+    case Qt::Key_T:
+    case Qt::Key_V:
+        if (nudgeDue(once)) nudgeWhiteBalance(shift, key == Qt::Key_T);
+        return;
+    case Qt::Key_Y:
+    case Qt::Key_B:
+        if (m_clip->hasAudio() && nudgeDue(once)) nudgeSoundBoost(key == Qt::Key_Y);
+        return;
+    case Qt::Key_P:     if (once) toggleMark(ClipRating::Mark::Keep); return;
+    case Qt::Key_X:     if (once) toggleMark(ClipRating::Mark::Discard); return;
+    case Qt::Key_0: case Qt::Key_1: case Qt::Key_2: case Qt::Key_3: case Qt::Key_4: case Qt::Key_5:
+        if (once) setStars(key - Qt::Key_0);
         return;
     case Qt::Key_Escape:
         if (m_fullView) {
@@ -715,6 +911,15 @@ void MainWindow::keyPressEvent(QKeyEvent *event)
     default: break;
     }
     QMainWindow::keyPressEvent(event);
+}
+
+/// Held down, a step every 0.15 s rather than at the keyboard's repeat rate.
+bool MainWindow::nudgeDue(bool firstPress)
+{
+    if (!firstPress && m_lastNudge.isValid() && m_lastNudge.elapsed() <= 150)
+        return false;
+    m_lastNudge.start();
+    return true;
 }
 
 // ---- Preview ---------------------------------------------------------------------------------
@@ -960,6 +1165,7 @@ void MainWindow::setFullView(bool on)
         m_exposurePopup->hide();
     }
     m_fullView = on;
+    showRating();
 
     // The menu bar's shortcuts go with it: export and the queue panel need the normal window.
     for (QWidget *w : std::initializer_list<QWidget *>{menuBar(), statusBar(), m_topBar, m_controlsBar, m_readoutsBar})
@@ -1074,15 +1280,30 @@ PreviewScale MainWindow::decodeScale() const
     return m_fullView && !isPlaying() && m_previewScale > PreviewScale::Half ? PreviewScale::Half : m_previewScale;
 }
 
-// ---- Exposure --------------------------------------------------------------------------------
+// ---- Exposure, temperature, tint and volume --------------------------------------------------
 
 namespace {
-/// Remembers when it closed: pressing the sun button closes it first, and that press shouldn't reopen it.
-class ExposurePopup : public QFrame
+/// A small panel of sliders that opens above its button. It remembers when it closed: pressing the button
+/// closes it first, and that press shouldn't reopen it.
+class ButtonPopup : public QFrame
 {
 public:
-    explicit ExposurePopup(QWidget *parent) : QFrame(parent, Qt::Popup) {}
-    bool justClosed() const { return m_closed.isValid() && m_closed.elapsed() < 150; }
+    explicit ButtonPopup(QPushButton *button) : QFrame(button->window(), Qt::Popup)
+    {
+        setFrameShape(QFrame::StyledPanel);
+        connect(button, &QPushButton::pressed, this, [this] { m_opens = !m_closed.isValid() || m_closed.elapsed() >= 150; });
+        connect(button, &QPushButton::clicked, this, [this, button] {
+            if (!m_opens)
+                return;
+            adjustSize();
+            const QRect screen = button->screen()->availableGeometry();
+            const QPoint corner = button->mapToGlobal(QPoint(button->width(), 0));
+            move(qBound(screen.left(), corner.x() - width(), qMax(screen.left(), screen.right() - width())), corner.y() - height() - 4);
+            show();
+            if (auto *slider = findChild<QSlider *>())
+                slider->setFocus();
+        });
+    }
 
 protected:
     void hideEvent(QHideEvent *event) override
@@ -1093,59 +1314,88 @@ protected:
 
 private:
     QElapsedTimer m_closed;
+    bool m_opens = true;
 };
-}
 
-/// The slider under the sun button. Only the preview changes.
-void MainWindow::buildExposurePopup()
+struct SliderRow { QSlider *slider; QLabel *value; QPushButton *reset; };
+
+/// A title with its value, over a slider and Reset. `gradient` draws a strip in those colours under the slider.
+SliderRow addSlider(QVBoxLayout *layout, QWidget *popup, const QString &title, const QString &resetText,
+                    int low, int high, const QString &gradient = {})
 {
-    auto *popup = new ExposurePopup(this);
-    m_exposurePopup = popup;
-    m_exposurePopup->setFrameShape(QFrame::StyledPanel);
-    auto *layout = new QVBoxLayout(m_exposurePopup);
+    SliderRow made{new QSlider(Qt::Horizontal, popup), new QLabel(popup), new QPushButton(resetText, popup)};
     auto *top = new QHBoxLayout();
-    top->addWidget(new QLabel(tr("Preview exposure"), m_exposurePopup));
+    top->addWidget(new QLabel(title, popup));
     top->addStretch(1);
-    m_exposureValue = new QLabel(m_exposurePopup);
-    top->addWidget(m_exposureValue);
+    top->addWidget(made.value);
     layout->addLayout(top);
 
+    made.slider->setRange(low, high);
+    made.slider->setPageStep(10);
+    made.slider->setMinimumWidth(240);
+    made.slider->setAccessibleName(title);
+    made.reset->setAutoDefault(false);
+    auto *column = new QVBoxLayout();
+    column->setSpacing(0);
+    column->addWidget(made.slider);
+    if (gradient.isEmpty()) {
+        made.slider->setTickInterval(10);
+        made.slider->setTickPosition(QSlider::TicksBelow);
+    } else {
+        auto *strip = new QFrame(popup);
+        strip->setFixedHeight(3);
+        strip->setStyleSheet(QStringLiteral("border: none; border-radius: 1px; "
+                                            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, %1);").arg(gradient));
+        column->addWidget(strip);
+    }
     auto *row = new QHBoxLayout();
-    m_exposureSlider = new QSlider(Qt::Horizontal, m_exposurePopup);
-    m_exposureSlider->setRange(-kMaxExposure * 10, kMaxExposure * 10);
-    m_exposureSlider->setPageStep(10);
-    m_exposureSlider->setTickInterval(10);
-    m_exposureSlider->setTickPosition(QSlider::TicksBelow);
-    m_exposureSlider->setMinimumWidth(240);
-    m_exposureSlider->setAccessibleName(tr("Preview exposure"));
-    m_exposureReset = new QPushButton(tr("Reset"), m_exposurePopup);
-    m_exposureReset->setAutoDefault(false);
-    row->addWidget(m_exposureSlider, 1);
-    row->addWidget(m_exposureReset);
+    row->addLayout(column, 1);
+    row->addWidget(made.reset);
     layout->addLayout(row);
+    QObject::connect(made.reset, &QPushButton::clicked, made.slider, [slider = made.slider] { slider->setValue(0); });
+    return made;
+}
+}
+
+/// The sliders under the sun button. Only the preview changes.
+void MainWindow::buildExposurePopup()
+{
+    m_exposurePopup = new ButtonPopup(m_exposureButton);
+    auto *layout = new QVBoxLayout(m_exposurePopup);
+    const SliderRow exposure = addSlider(layout, m_exposurePopup, tr("Preview exposure"), tr("Reset"), -kMaxExposure * 10, kMaxExposure * 10);
+    m_exposureSlider = exposure.slider;
+    m_exposureValue = exposure.value;
+    m_exposureReset = exposure.reset;
+    const SliderRow warmth = addSlider(layout, m_exposurePopup, tr("Temperature"), tr("Reset"), -WhiteBalance::kMaxWarmth, WhiteBalance::kMaxWarmth,
+                                       QStringLiteral("stop:0 #3b82f6, stop:1 #f59e0b"));
+    m_warmthSlider = warmth.slider;
+    m_warmthValue = warmth.value;
+    m_warmthReset = warmth.reset;
+    const SliderRow tint = addSlider(layout, m_exposurePopup, tr("Tint"), tr("Reset"), -WhiteBalance::kMaxTint, WhiteBalance::kMaxTint,
+                                     QStringLiteral("stop:0 #22c55e, stop:1 #ec4899"));
+    m_tintSlider = tint.slider;
+    m_tintValue = tint.value;
+    m_tintReset = tint.reset;
+    m_balanceNote = new QLabel(tr("Temperature and tint are approximate for ProRes."), m_exposurePopup);
+    layout->addWidget(m_balanceNote);
+    layout->addWidget(makeKeepSettingsBox(m_exposurePopup));
     layout->addWidget(new QLabel(tr("Exported files are not changed."), m_exposurePopup));
 
     // The filmstrip follows once the slider is let go, or shortly after a click or key press.
     m_exposureSettle.setSingleShot(true);
     m_exposureSettle.setInterval(300);
     connect(&m_exposureSettle, &QTimer::timeout, this, &MainWindow::previewExposureSettled);
-    connect(m_exposureSlider, &QSlider::valueChanged, this, [this](int tenths) {
-        setPreviewExposure(tenths / 10.0f);
-        if (!m_exposureSlider->isSliderDown())
-            m_exposureSettle.start();
-    });
-    connect(m_exposureSlider, &QSlider::sliderReleased, this, [this] { m_exposureSettle.start(); });
-    connect(m_exposureReset, &QPushButton::clicked, this, [this] { m_exposureSlider->setValue(0); });
-    connect(m_exposureButton, &QPushButton::pressed, this, [this, popup] { m_exposureOpens = !popup->justClosed(); });
-    connect(m_exposureButton, &QPushButton::clicked, this, [this] {
-        if (!m_exposureOpens)
-            return;
-        m_exposurePopup->adjustSize();
-        const QPoint corner = m_exposureButton->mapToGlobal(QPoint(m_exposureButton->width(), 0));
-        m_exposurePopup->move(corner - QPoint(m_exposurePopup->width(), m_exposurePopup->height() + 4));
-        m_exposurePopup->show();
-        m_exposureSlider->setFocus();
-    });
+    connect(m_exposureSlider, &QSlider::valueChanged, this, [this](int tenths) { setPreviewExposure(tenths / 10.0f); });
+    const auto changeBalance = [this] { setWhiteBalance({float(m_warmthSlider->value()), float(m_tintSlider->value())}); };
+    connect(m_warmthSlider, &QSlider::valueChanged, this, changeBalance);
+    connect(m_tintSlider, &QSlider::valueChanged, this, changeBalance);
+    for (QSlider *slider : {m_exposureSlider, m_warmthSlider, m_tintSlider}) {
+        connect(slider, &QSlider::valueChanged, this, [this, slider] {
+            if (!slider->isSliderDown())
+                m_exposureSettle.start();
+        });
+        connect(slider, &QSlider::sliderReleased, this, [this] { m_exposureSettle.start(); });
+    }
     showPreviewExposure();
 }
 
@@ -1169,27 +1419,308 @@ void MainWindow::nudgePreviewExposure(bool up)
     m_exposureSettle.start();
 }
 
-/// Redraws the filmstrip at the exposure now set. Not done while the slider is moving.
+/// Redraws the filmstrip at the exposure and white balance now set. Not done while the slider is moving.
 void MainWindow::previewExposureSettled()
 {
-    if (m_clip)
-        Log::info(QStringLiteral("Preview exposure: %1 stops").arg(double(m_clip->previewExposure()), 0, 'f', 1));
+    if (m_clip) {
+        const WhiteBalance balance = m_clip->previewWhiteBalance();
+        Log::info(QStringLiteral("Preview exposure: %1 stops, temperature %2, tint %3")
+                      .arg(double(m_clip->previewExposure()), 0, 'f', 1).arg(double(balance.warmth)).arg(double(balance.tint)));
+    }
     generateThumbnails(true);
 }
 
+/// Shows the exposure and white balance now set, on the sun button and its sliders.
 void MainWindow::showPreviewExposure()
 {
     const int tenths = m_clip ? qRound(m_clip->previewExposure() * 10) : 0;
-    const QString value = tenths == 0 ? QStringLiteral("0")
-                                      : QStringLiteral("%1%2").arg(tenths > 0 ? QStringLiteral("+") : QStringLiteral("−"))
-                                            .arg(std::abs(tenths) / 10.0, 0, 'f', 1);
+    const WhiteBalance balance = m_clip ? m_clip->previewWhiteBalance() : WhiteBalance();
+    const QString value = signedText(tenths / 10.0, 1);
     m_exposureButton->setText(QStringLiteral("☀ %1").arg(value));
-    m_exposureButton->setStyleSheet(tenths == 0 ? QString() : QStringLiteral("color: #d97706;"));
+    m_exposureButton->setStyleSheet(tenths == 0 && balance.isNone() ? QString() : kAdjustedStyle);
     m_exposureValue->setText(tr("%1 stops").arg(value));
     m_exposureReset->setEnabled(tenths != 0);
-    const QSignalBlocker blocker(m_exposureSlider);
+    m_warmthValue->setText(warmthText());
+    m_warmthReset->setEnabled(balance.warmth != 0);
+    m_tintValue->setText(signedText(balance.tint));
+    m_tintReset->setEnabled(balance.tint != 0);
+    m_balanceNote->setVisible(m_clip && m_clip->format() == ClipFormat::ProRes);
+    const QSignalBlocker blockers[]{QSignalBlocker(m_exposureSlider), QSignalBlocker(m_warmthSlider), QSignalBlocker(m_tintSlider)};
     m_exposureSlider->setValue(tenths);
+    m_warmthSlider->setValue(qRound(balance.warmth));
+    m_tintSlider->setValue(qRound(balance.tint));
 }
+
+void MainWindow::setWhiteBalance(const WhiteBalance &wanted)
+{
+    if (!m_clip)
+        return;
+    const WhiteBalance balance{qBound(-float(WhiteBalance::kMaxWarmth), wanted.warmth, float(WhiteBalance::kMaxWarmth)),
+                               qBound(-float(WhiteBalance::kMaxTint), wanted.tint, float(WhiteBalance::kMaxTint))};
+    if (balance == m_clip->previewWhiteBalance())
+        return;
+    m_clip->setPreviewWhiteBalance(balance);
+    showPreviewExposure();
+    requestFrame(m_currentFrame);
+}
+
+/// T and V keys, with Shift for tint.
+void MainWindow::nudgeWhiteBalance(bool tint, bool up)
+{
+    WhiteBalance balance = m_clip->previewWhiteBalance();
+    if (tint)
+        balance.tint += up ? 5 : -5;
+    else
+        balance.warmth += up ? 10 : -10;
+    setWhiteBalance(balance);
+    // The sun button shows only the exposure, so say it in the normal window as well.
+    showViewerNote(tint ? tr("Tint %1").arg(m_tintValue->text()) : tr("Temperature %1").arg(warmthText()), true);
+    m_exposureSettle.start();
+}
+
+/// "+20", with the temperature it amounts to if the clip's own is known.
+QString MainWindow::warmthText() const
+{
+    const WhiteBalance balance = m_clip ? m_clip->previewWhiteBalance() : WhiteBalance();
+    const QString text = signedText(balance.warmth);
+    return m_shotKelvin <= 0 ? text : text + QStringLiteral("  (%1 K)").arg(qRound(balance.kelvin(m_shotKelvin) / 50) * 50);
+}
+
+QString MainWindow::whiteBalanceText() const
+{
+    const WhiteBalance balance = m_clip->previewWhiteBalance();
+    QStringList parts;
+    if (balance.warmth != 0)
+        parts << tr("Temperature %1").arg(warmthText());
+    if (balance.tint != 0)
+        parts << tr("Tint %1").arg(signedText(balance.tint));
+    return parts.join(kSeparator);
+}
+
+/// The colour temperature a Blackmagic RAW clip was shot at, from its first frame. ProRes doesn't have one.
+void MainWindow::readShotKelvin()
+{
+    if (m_clip->format() != ClipFormat::Braw)
+        return;
+    std::shared_ptr<Clip> clip = m_clip;
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, clip] {
+        clip->readFrameMetadata(0, [self, clip](QVariantMap map, bool) {
+            const float kelvin = map.value(QStringLiteral("processing_white_balance_kelvin")).toFloat();
+            QMetaObject::invokeMethod(qApp, [self, clip, kelvin] {
+                if (!self || self->m_clip != clip || kelvin <= 0)
+                    return;
+                self->m_shotKelvin = kelvin;
+                self->showPreviewExposure();
+            }, Qt::QueuedConnection);
+        });
+    });
+}
+
+/// The slider under the dB button. Only the preview changes.
+void MainWindow::buildBoostPopup()
+{
+    auto *popup = new ButtonPopup(m_boostButton);
+    auto *layout = new QVBoxLayout(popup);
+    const SliderRow row = addSlider(layout, popup, tr("Preview volume"), tr("Reset"), SoundBoost::kMin, SoundBoost::kMax);
+    m_boostSlider = row.slider;
+    m_boostValue = row.value;
+    m_boostReset = row.reset;
+    m_boostSlider->setPageStep(3);
+    layout->addWidget(makeKeepSettingsBox(popup));
+    layout->addWidget(new QLabel(tr("Exported files are not changed."), popup));
+    connect(m_boostSlider, &QSlider::valueChanged, this, &MainWindow::setSoundBoost);
+}
+
+void MainWindow::setSoundBoost(int decibels)
+{
+    if (!m_clip || !m_clip->hasAudio())
+        return;
+    m_soundBoost = qBound(SoundBoost::kMin, decibels, SoundBoost::kMax);
+    showSoundBoost();
+}
+
+/// Y and B keys.
+void MainWindow::nudgeSoundBoost(bool up)
+{
+    setSoundBoost(m_soundBoost + (up ? 3 : -3));
+    showViewerNote(m_muted ? soundBoostText() + kSeparator + tr("Muted") : soundBoostText());
+}
+
+QString MainWindow::soundBoostText() const { return signedText(m_soundBoost) + QStringLiteral(" dB"); }
+
+/// Puts the volume now set into effect: the player, the waveform, the button and its slider.
+void MainWindow::showSoundBoost()
+{
+    if (m_audio)
+        m_audio->setBoost(float(m_soundBoost));
+    m_timeline->setWaveformBoost(float(m_soundBoost));
+    m_boostButton->setText(soundBoostText());
+    m_boostButton->setStyleSheet(m_soundBoost == 0 ? QString() : kAdjustedStyle);
+    m_boostValue->setText(soundBoostText());
+    m_boostReset->setEnabled(m_soundBoost != 0);
+    const QSignalBlocker blocker(m_boostSlider);
+    m_boostSlider->setValue(m_soundBoost);
+}
+
+/// Whether exposure, white balance and volume carry over to the next clip opened. The same option as in
+/// the View menu.
+QCheckBox *MainWindow::makeKeepSettingsBox(QWidget *parent)
+{
+    auto *box = new QCheckBox(tr("Keep Exposure, Colour and Volume for Next Clip"), parent);
+    box->setChecked(m_keepsViewSettings);
+    connect(box, &QCheckBox::toggled, this, &MainWindow::setKeepsViewSettings);
+    m_keepSettingsBoxes << box;
+    return box;
+}
+
+void MainWindow::setKeepsViewSettings(bool on)
+{
+    if (on == m_keepsViewSettings)
+        return;
+    m_keepsViewSettings = on;
+    QSettings().setValue(QStringLiteral("preview/keepSettings"), on);
+    m_keepSettingsAction->setChecked(on);
+    for (QCheckBox *box : m_keepSettingsBoxes)
+        box->setChecked(on);
+}
+
+// ---- Keep, discard and stars -----------------------------------------------------------------
+
+/// Keep, Discard and five stars for the open clip, at the end of the row under the picture.
+void MainWindow::buildRatingBar(QHBoxLayout *row)
+{
+    const auto add = [this, row](const QString &tip) {
+        auto *button = new QPushButton(this);
+        button->setFlat(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(tip);
+        row->addWidget(button);
+        return button;
+    };
+    m_keepButton = add(tr("Mark this clip to keep (P). Press again to clear."));
+    m_discardButton = add(tr("Mark this clip to discard (X). Press again to clear. The file is not deleted."));
+    connect(m_keepButton, &QPushButton::clicked, this, [this] { toggleMark(ClipRating::Mark::Keep); });
+    connect(m_discardButton, &QPushButton::clicked, this, [this] { toggleMark(ClipRating::Mark::Discard); });
+    auto *stars = new QHBoxLayout();
+    stars->setSpacing(0);
+    row->addLayout(stars);
+    for (int n = 1; n <= ClipRating::kMaxStars; n++) {
+        QPushButton *star = add(tr("Give this clip 1 to 5 stars (1–5). 0 clears them."));
+        star->setAccessibleName(QStringLiteral("%1 %2").arg(tr("Stars")).arg(n));
+        star->setFixedWidth(24);
+        stars->addWidget(star);
+        connect(star, &QPushButton::clicked, this, [this, n] { setStars(rating().stars == n ? 0 : n); });
+        m_starButtons << star;
+    }
+}
+
+/// P and X keys. The mark the clip already has is taken off again.
+void MainWindow::toggleMark(ClipRating::Mark mark)
+{
+    ClipRating changed = rating();
+    changed.mark = changed.mark == mark ? ClipRating::Mark::None : mark;
+    setRating(changed);
+}
+
+/// 1 to 5 keys; 0 clears.
+void MainWindow::setStars(int stars)
+{
+    ClipRating changed = rating();
+    changed.stars = qBound(0, stars, ClipRating::kMaxStars);
+    setRating(changed);
+}
+
+void MainWindow::setRating(const ClipRating &changed)
+{
+    if (!m_clip || m_ratingKey.isEmpty())
+        return;
+    QString error;
+    const bool saved = m_ratings.set(changed, m_ratingKey, &error);
+    showRating();
+    if (saved) {
+        showViewerNote(changed.isEmpty() ? tr("Mark and stars cleared") : changed.summary());
+    } else {
+        Log::error(QStringLiteral("Couldn't save the ratings: %1").arg(error));
+        QMessageBox::warning(this, tr("DarnToc"), error);
+    }
+}
+
+void MainWindow::showRating()
+{
+    const QString green = QStringLiteral("#22a34a"), red = QStringLiteral("#e5484d"), yellow = QStringLiteral("#eab308");
+    const ClipRating now = rating();
+    const bool keep = now.mark == ClipRating::Mark::Keep, discard = now.mark == ClipRating::Mark::Discard;
+    const auto show = [](QPushButton *button, const QString &text, bool on, const QString &colour) {
+        button->setText(text);
+        button->setStyleSheet(on ? QStringLiteral("color: %1; font-weight: bold;").arg(colour) : QString());
+    };
+    show(m_keepButton, QStringLiteral("✓ ") + tr("Keep"), keep, green);
+    show(m_discardButton, QStringLiteral("✕ ") + tr("Discard"), discard, red);
+    for (int i = 0; i < m_starButtons.size(); i++)
+        show(m_starButtons[i], i < now.stars ? QStringLiteral("★") : QStringLiteral("☆"), i < now.stars, yellow);
+
+    // In the picture-only view, where the buttons are hidden, it's in the corner of the picture.
+    QStringList badge;
+    if (keep || discard)
+        badge << QStringLiteral("<span style='color:%1'>%2</span>").arg(keep ? green : red, keep ? QStringLiteral("✓") : QStringLiteral("✕"));
+    if (now.stars > 0)
+        badge << QStringLiteral("<span style='color:%1'>%2</span>").arg(yellow, now.starsText());
+    m_preview->setBadge(m_fullView ? badge.join(QStringLiteral("&nbsp;&nbsp;")) : QString());
+}
+
+/// File → Save Ratings List…: the rated clips in the open clip's folder, as a spreadsheet file.
+void MainWindow::saveRatingsList()
+{
+    if (!m_clip || m_exporter->isRunning())
+        return;
+    stopPlayback();
+    const QString path = m_clip->path();
+    QPointer<MainWindow> self(this);
+    QThreadPool::globalInstance()->start([self, path] {
+        ClipFolder folder;
+        const bool listed = ClipFolder::containing(path, &folder);
+        QList<std::pair<QString, QString>> clips;
+        for (const QString &clip : folder.clips)
+            clips.append({QFileInfo(clip).fileName(), RatingLibrary::key(clip)});
+        const QDir dir = QFileInfo(path).absoluteDir();
+        QString name = dir.isRoot() ? QStorageInfo(dir).name() : dir.dirName();
+        if (name.isEmpty())
+            name = QStringLiteral("DarnToc");
+        QMetaObject::invokeMethod(qApp, [self, path, listed, clips, name] {
+            if (!self)
+                return;
+            if (!listed) {
+                QMessageBox::warning(self, tr("DarnToc"), tr("Can't find %1. Is its drive connected?")
+                                         .arg(QDir::toNativeSeparators(QFileInfo(path).absolutePath())));
+                return;
+            }
+            const QString csv = self->m_ratings.csv(clips);
+            if (csv.isEmpty()) {
+                self->showViewerNote(tr("No clips in this folder have a mark or stars"), true);
+                return;
+            }
+            // Documents, not the clip's own folder, which may be a camera card.
+            const QString suggested = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+                                          .filePath(safeFileName(name) + QStringLiteral(".csv"));
+            const QString destination = QFileDialog::getSaveFileName(self, tr("Save Ratings List…").remove(QChar(0x2026)), suggested,
+                                                                     QStringLiteral("CSV (*.csv)"));
+            if (destination.isEmpty() || !self)
+                return;
+            // The byte order mark tells Excel it's UTF-8, for names with accents.
+            const QByteArray data = QByteArrayLiteral("\xEF\xBB\xBF") + csv.toUtf8();
+            QSaveFile file(destination);
+            if (file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit()) {
+                Log::info(QStringLiteral("Ratings list saved: %1").arg(QFileInfo(destination).fileName()));
+            } else {
+                Log::error(QStringLiteral("Couldn't save the ratings list: %1").arg(file.errorString()));
+                QMessageBox::warning(self, tr("DarnToc"), file.errorString());
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+// ---- Decoding --------------------------------------------------------------------------------
 
 /// At most one decode in flight; the newest request wins.
 void MainWindow::requestFrame(int frame)
@@ -1485,6 +2016,12 @@ void MainWindow::buildMenus()
 {
     QMenu *file = menuBar()->addMenu(tr("&File"));
     file->addAction(tr("&Open…"), QKeySequence::Open, this, &MainWindow::presentOpenDialog);
+    // The keys are handled in keyPressEvent, so they work in the picture-only view too, where there's no menu.
+    m_folderActions << file->addAction(tr("Next Clip") + QStringLiteral("\tCtrl+→"), this, [this] { openAdjacentClip(true); })
+                    << file->addAction(tr("Previous Clip") + QStringLiteral("\tCtrl+←"), this, [this] { openAdjacentClip(false); });
+    file->addSeparator();
+    m_folderActions << file->addAction(tr("Save Ratings List…"), this, &MainWindow::saveRatingsList);
+    file->addSeparator();
     file->addAction(tr("&Export Trim…"), QKeySequence(QStringLiteral("Ctrl+E")), this, &MainWindow::presentExportDialog);
     file->addSeparator();
     file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
@@ -1498,6 +2035,10 @@ void MainWindow::buildMenus()
     QMenu *view = menuBar()->addMenu(tr("&View"));
     m_fullViewAction = view->addAction(tr("&Picture Only") + QStringLiteral("\tF"), this, [this] { setFullView(!m_fullView); });
     m_fullViewAction->setEnabled(false);
+    m_keepSettingsAction = view->addAction(tr("Keep Exposure, Colour and Volume for Next Clip"));
+    m_keepSettingsAction->setCheckable(true);
+    m_keepSettingsAction->setChecked(m_keepsViewSettings);
+    connect(m_keepSettingsAction, &QAction::toggled, this, &MainWindow::setKeepsViewSettings);
     view->addSeparator();
     QAction *toggle = m_queueDock->toggleViewAction();
     toggle->setText(tr("Export &Queue"));

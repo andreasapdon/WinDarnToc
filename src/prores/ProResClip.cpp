@@ -261,13 +261,15 @@ static double fromLinear(double v, Curve curve)
 }
 
 /// What each 16-bit value becomes when the picture is brightened or darkened by `stops`, in linear light.
-static std::vector<float> exposureTable(float stops, Curve curve)
+/// `keepLinear` leaves it as linear light, for changing the white balance next.
+static std::vector<float> exposureTable(float stops, Curve curve, bool keepLinear)
 {
     const double gain = std::exp2(double(stops));
     std::vector<float> table(65536);
     for (int i = 0; i < 65536; i++) {
         const double v = i / 65535.0;
-        table[size_t(i)] = float(stops == 0 ? v : fromLinear(toLinear(v, curve) * gain, curve));
+        table[size_t(i)] = float(keepLinear ? toLinear(v, curve) * gain
+                                 : stops == 0 ? v : fromLinear(toLinear(v, curve) * gain, curve));
     }
     return table;
 }
@@ -288,6 +290,11 @@ struct ProResClip::Impl
     std::vector<float> exposureTable;       // the last one made, and what for
     float exposureTableStops = 0;
     Curve exposureTableCurve = Curve::Display;
+    bool exposureTableLinear = false;
+    LightMatrix light;                      // the same for white balance
+    WhiteBalance lightBalance;              // none until one is made
+    Curve lightCurve = Curve::Display;
+    WhiteBalance::Primaries lightPrimaries = WhiteBalance::Primaries::Rec709;
 
     // Audio reader (its own file handle, so playback doesn't disturb the preview)
     Input audio;
@@ -531,12 +538,13 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
     }
     if (sent && r >= 0) {
         const float stops = previewExposure();
+        const WhiteBalance balance = previewWhiteBalance();
         std::shared_ptr<const LutCube> lut;
         if (previewLook() == PreviewLook::UserLUT) {
             std::lock_guard<std::mutex> lutLock(m_lutLock);
             lut = m_userLUT;
         }
-        const bool process = stops != 0 || lut;   // in 16 bits, so brightened shadows and log don't band
+        const bool process = stops != 0 || !balance.isNone() || lut;   // in 16 bits, so brightened shadows and log don't band
         const int divisor = 1 << int(scale);
         const int w = std::max(frame->width / divisor, 2), h = std::max(frame->height / divisor, 2);
         d->sws = sws_getCachedContext(d->sws, frame->width, frame->height, AVPixelFormat(frame->format), w, h,
@@ -553,12 +561,27 @@ QImage ProResClip::decodeFrameSync(quint64 frameIndex, PreviewScale scale, QStri
             if (process) {
                 const Curve curve = frame->color_trc == AVCOL_TRC_LINEAR ? Curve::Linear
                                     : m_isRaw || m_isAppleLog ? Curve::AppleLog : Curve::Display;
-                if (d->exposureTable.empty() || d->exposureTableStops != stops || d->exposureTableCurve != curve) {
-                    d->exposureTable = exposureTable(stops, curve);
+                if (d->exposureTable.empty() || d->exposureTableStops != stops || d->exposureTableCurve != curve
+                    || d->exposureTableLinear == balance.isNone()) {
+                    d->exposureTableLinear = !balance.isNone();
+                    d->exposureTable = exposureTable(stops, curve, d->exposureTableLinear);
                     d->exposureTableStops = stops;
                     d->exposureTableCurve = curve;
                 }
-                image = renderPreview(image, d->exposureTable, lut.get());
+                // Log and ProRes RAW are wide gamut, whether or not the file says so.
+                const auto primaries = curve == Curve::AppleLog || frame->color_primaries == AVCOL_PRI_BT2020
+                                           ? WhiteBalance::Primaries::Rec2020 : WhiteBalance::Primaries::Rec709;
+                if (!balance.isNone() && (d->lightBalance != balance || d->lightCurve != curve || d->lightPrimaries != primaries)) {
+                    if (d->lightBalance.isNone() || d->lightCurve != curve) {
+                        d->light.encode = [curve](float v) { return float(fromLinear(v, curve)); };
+                        d->light.prepare();
+                    }
+                    d->light.rows = balance.matrix(primaries);
+                    d->lightBalance = balance;
+                    d->lightCurve = curve;
+                    d->lightPrimaries = primaries;
+                }
+                image = renderPreview(image, d->exposureTable, balance.isNone() ? nullptr : &d->light, lut.get());
             }
             if (m_rotation != 0)
                 image = image.transformed(QTransform().rotate(m_rotation));
