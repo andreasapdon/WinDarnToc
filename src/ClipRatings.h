@@ -29,7 +29,7 @@ struct ClipRating
 class RatingLibrary
 {
 public:
-    RatingLibrary();
+    RatingLibrary() { load(); }
 
     /// Reads the file's size: call off the GUI thread if the drive may be slow. Empty if there's no file.
     static QString key(const QString &path);
@@ -42,5 +42,9 @@ public:
     QString csv(const QList<std::pair<QString, QString>> &clips) const;
 
 private:
+    void load();
+
     QHash<QString, ClipRating> m_ratings;
+    bool m_loaded = false;   // false while saved ratings are there but can't be read: they mustn't be written over
+    QString m_loadError;
 };

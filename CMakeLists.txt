@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(DarnToc VERSION 2.0.0 LANGUAGES C CXX)
+project(DarnToc VERSION 2.0.1 LANGUAGES C CXX)
 
 # As shown to people: 1.7, not 1.7.0. (The project version keeps three parts for the Windows resource.)
 string(REGEX REPLACE "\\.0$" "" DARNTOC_VERSION "${PROJECT_VERSION}")

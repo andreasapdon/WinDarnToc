@@ -43,24 +43,30 @@ QString ClipRating::summary() const
     return parts.join(QStringLiteral("  ·  "));
 }
 
-RatingLibrary::RatingLibrary()
+void RatingLibrary::load()
 {
     QFile file(ratingsFile());
-    if (!file.exists())
-        return;
-    QJsonParseError problem{0, QJsonParseError::NoError};
-    QJsonDocument document;
-    const bool read = file.open(QIODevice::ReadOnly);
-    if (read)
-        document = QJsonDocument::fromJson(file.readAll(), &problem);
-    if (!read || !document.isObject()) {
-        // Put it aside rather than write over it with the next rating.
-        Log::error(QStringLiteral("Couldn't read the saved ratings: %1").arg(read ? problem.errorString() : file.errorString()));
-        file.close();
-        file.rename(QFileInfo(file.fileName()).dir().filePath(
-            QStringLiteral("ratings unreadable %1.json").arg(QDateTime::currentSecsSinceEpoch())));
+    if (file.exists() && !file.open(QIODevice::ReadOnly)) {
+        m_loadError = file.errorString();
+        Log::error(QStringLiteral("Couldn't open the saved ratings: %1").arg(m_loadError));
+        return;   // perhaps only locked for a moment: set() tries again
+    }
+    if (!file.isOpen()) {
+        m_loaded = true;
         return;
     }
+    QJsonParseError problem{0, QJsonParseError::NoError};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &problem);
+    file.close();
+    if (!document.isObject()) {
+        // Put it aside rather than write over it with the next rating.
+        Log::error(QStringLiteral("Couldn't read the saved ratings: %1").arg(problem.errorString()));
+        m_loaded = file.rename(QFileInfo(file.fileName()).dir().filePath(
+            QStringLiteral("ratings unreadable %1.json").arg(QDateTime::currentSecsSinceEpoch())));
+        m_loadError = file.errorString();
+        return;
+    }
+    m_loaded = true;
     const QJsonObject all = document.object();
     for (auto it = all.constBegin(); it != all.constEnd(); ++it) {
         const QJsonObject o = it.value().toObject();
@@ -82,6 +88,12 @@ QString RatingLibrary::key(const QString &path)
 
 bool RatingLibrary::set(const ClipRating &rating, const QString &key, QString *error)
 {
+    if (!m_loaded)
+        load();
+    if (!m_loaded) {
+        *error = m_loadError;
+        return false;
+    }
     if (rating.isEmpty())
         m_ratings.remove(key);
     else
