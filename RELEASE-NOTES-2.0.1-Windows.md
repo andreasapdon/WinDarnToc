@@ -2,6 +2,9 @@ DarnToc 2.0.1 for Windows
 
 This replaces DarnToc 2.0 for Windows. It has the same features and keys, with a reworked version of the code behind them. Trims and exports are unchanged.
 
+### Fixed
+• If your saved ratings can't be opened when DarnToc starts, it no longer replaces them with a new file. It shows an error, leaves them alone and tries again at your next rating.
+
 ### Improved
 • The clip's details above the picture now shorten to fit, so the window can be made narrower.
 
