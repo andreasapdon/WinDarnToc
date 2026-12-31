@@ -100,7 +100,8 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
 
     html += topic(tr("Picture only, full screen"),
         para(tr("Press F to fill the screen with the picture, with just the filmstrip and sound below it. Press F or Esc to go back."))
-        + para(tr("It works from the keyboard only: play, shuttle, step, mark In and Out, mute and add to the queue with the usual keys."))
+        + para(tr("The usual keys work here: play, shuttle, step, mark In and Out, mute and add to the queue."))
+        + para(tr("With the mouse, drag across the filmstrip or sound to scrub, and drag the blue handles below to set In and Out. Or right-click to set In or Out at the playhead."))
         + para(tr("U brightens and N darkens the preview by half a stop at a time. These keys work in the normal window too. Exported files are not changed."))
         + para(tr("Hold Ctrl+I to see Clip Info over the picture. It goes away when you let go.")));
 

@@ -22,6 +22,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -250,8 +251,16 @@ void MainWindow::buildUi()
 
     m_timeline = new TimelineWidget(central);
     connect(m_timeline, &TimelineWidget::scrubbed, this, [this](int f) { stopPlayback(); seek(f); });
-    connect(m_timeline, &TimelineWidget::inDragged, this, [this](int f) { stopPlayback(); dragIn(f); });
-    connect(m_timeline, &TimelineWidget::outDragged, this, [this](int f) { stopPlayback(); dragOut(f); });
+    connect(m_timeline, &TimelineWidget::inDragged, this, [this](int f) {
+        stopPlayback();
+        dragIn(f);
+        showViewerNote(tr("In") + QStringLiteral("  ") + timecode(m_inFrame));
+    });
+    connect(m_timeline, &TimelineWidget::outDragged, this, [this](int f) {
+        stopPlayback();
+        dragOut(f);
+        showViewerNote(tr("Out") + QStringLiteral("  ") + timecode(m_outFrame));
+    });
     layout->addWidget(m_timeline);
 
     // Transport and actions
@@ -365,8 +374,10 @@ void MainWindow::buildUi()
     setCentralWidget(central);
     central->setMouseTracking(true);     // moving the mouse brings the pointer back in the picture-only view
     m_preview->setMouseTracking(true);
+    m_timeline->setMouseTracking(true);
     central->installEventFilter(this);
     m_preview->installEventFilter(this);
+    m_timeline->installEventFilter(this);
 
     const QString sdk = BrawClip::sdkVersion();
     statusBar()->showMessage(sdk.isEmpty() ? tr("Blackmagic RAW SDK not found")
@@ -1152,7 +1163,7 @@ static void setWindowEdges(QWidget *window, bool on)
     DwmSetWindowAttribute(handle, kBorderColour, &border, sizeof border);
 }
 
-/// Only the picture, filmstrip and waveform, worked from the keyboard.
+/// Only the picture, filmstrip, waveform and In/Out track.
 void MainWindow::setFullView(bool on)
 {
     if (on == m_fullView || (on && (!m_clip || m_exporter->isRunning())))
@@ -1171,14 +1182,16 @@ void MainWindow::setFullView(bool on)
     for (QWidget *w : std::initializer_list<QWidget *>{menuBar(), statusBar(), m_topBar, m_controlsBar, m_readoutsBar})
         w->setVisible(!on);
     m_queueDock->setVisible(!on && m_queueBeforeFullView);
-    m_timeline->setStripsOnly(on);
+    m_timeline->setFullScreenSize(on);
     auto *layout = centralWidget()->layout();
     layout->setContentsMargins(on ? QMargins(0, 0, 0, 0) : QMargins(10, 8, 10, 6));
-    layout->setSpacing(on ? 4 : 8);
+    layout->setSpacing(on ? 0 : 8);
     QPalette colours = on ? QPalette(Qt::black) : QPalette();
     centralWidget()->setAutoFillBackground(on);
-    if (on)
+    if (on) {
         colours.setColor(QPalette::Highlight, palette().color(QPalette::Highlight));
+        colours.setColor(QPalette::Mid, QColor(56, 56, 56));   // the In/Out track, which would be black on black
+    }
     centralWidget()->setPalette(colours);
 
     setWindowEdges(this, !on);
@@ -1204,7 +1217,27 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     if (m_cursorHidden && event->type() == QEvent::MouseMove
         && (QCursor::pos() - m_cursorHiddenAt).manhattanLength() > 3)
         setCursorHidden(false);
+    if (m_cursorHidden && event->type() == QEvent::MouseButtonPress)
+        setCursorHidden(false);
+    if (m_fullView && event->type() == QEvent::ToolTip)
+        return true;   // it would cover the picture
+    if (m_fullView && event->type() == QEvent::ContextMenu) {
+        showMarkMenu(static_cast<QContextMenuEvent *>(event)->globalPos());
+        return true;
+    }
     return QMainWindow::eventFilter(watched, event);
+}
+
+/// Set In and Set Out at the playhead, on a right-click in the picture-only view.
+void MainWindow::showMarkMenu(const QPoint &position)
+{
+    if (!m_clip || !m_openingName.isEmpty())
+        return;
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addAction(tr("Set In"), this, [this] { setIn(); showViewerNote(tr("Set In")); });
+    menu->addAction(tr("Set Out"), this, [this] { setOut(); showViewerNote(tr("Set Out")); });
+    menu->popup(position);
 }
 
 void MainWindow::setCursorHidden(bool hidden)

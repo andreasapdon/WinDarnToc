@@ -24,8 +24,8 @@ public:
     void setWaveformBoost(float decibels);
     /// Ranges already in the export queue for this clip (orange marks).
     void setQueuedRanges(const QVector<std::pair<int, int>> &ranges);
-    /// Only the filmstrip and waveform, and no mouse: for the picture-only view.
-    void setStripsOnly(bool on);
+    /// Larger strips and handles, with room round them, for the picture-only view.
+    void setFullScreenSize(bool on);
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -42,7 +42,17 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
-    enum class Drag { None, Scrub, In, Out };
+    enum class Drag { None, Scrub, In, Out, Either };
+
+    /// Sizes in pixels. The In/Out track has a row of its own so that scrubbing can't move the handles.
+    struct Sizes {
+        int strip, waveform, track;
+        double handle;
+        double side;       // room for the edge handles
+        int above, below;
+    };
+    static constexpr Sizes kWindowSizes{32, 26, 16, 10, 6, 0, 2};
+    static constexpr Sizes kFullScreenSizes{56, 36, 20, 14, 10, 8, 14};   // below: clear of a hidden taskbar's edge
 
     int totalHeight() const;
     int stripsHeight() const;
@@ -54,11 +64,12 @@ private:
     int m_frameCount = 0;
     double m_frameRate = 0;
     bool m_hasAudio = false;
-    bool m_stripsOnly = false;
+    Sizes m_sizes = kWindowSizes;
     int m_current = 0, m_in = 0, m_out = 0;
     QVector<QImage> m_thumbnails;
     QVector<float> m_waveform;
     float m_waveformBoost = 0;
     QVector<std::pair<int, int>> m_queued;
     Drag m_drag = Drag::None;
+    double m_pressX = 0;
 };

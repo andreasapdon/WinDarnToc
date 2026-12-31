@@ -129,6 +129,7 @@ private:
     void setFloatingInfo(bool on);
     void refreshFloatingInfo();
     void setCursorHidden(bool hidden);
+    void showMarkMenu(const QPoint &position);
     PreviewScale decodeScale() const;
 
     void nudgePreviewExposure(bool up);

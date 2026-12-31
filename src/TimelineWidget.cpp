@@ -11,12 +11,7 @@
 #include <cmath>
 
 namespace {
-constexpr int kStripHeight = 32;
-constexpr int kWaveformHeight = 26;
-constexpr int kTrackHeight = 16;
 constexpr int kGap = 4;
-constexpr double kHandleWidth = 10;
-constexpr double kMargin = 6;   // room for the edge handles
 }
 
 TimelineWidget::TimelineWidget(QWidget *parent) : QWidget(parent)
@@ -31,6 +26,7 @@ void TimelineWidget::setClip(int frameCount, double frameRate, bool hasAudio)
     m_frameCount = frameCount;
     m_frameRate = frameRate;
     m_hasAudio = hasAudio;
+    m_drag = Drag::None;
     m_thumbnails.clear();
     m_waveform.clear();
     m_queued.clear();
@@ -64,16 +60,18 @@ void TimelineWidget::setQueuedRanges(const QVector<std::pair<int, int>> &ranges)
 
 int TimelineWidget::stripsHeight() const
 {
-    return m_hasAudio ? kStripHeight + kGap + kWaveformHeight : kStripHeight;
+    return m_hasAudio ? m_sizes.strip + kGap + m_sizes.waveform : m_sizes.strip;
 }
 
-int TimelineWidget::totalHeight() const { return m_stripsOnly ? stripsHeight() + kGap : stripsHeight() + kGap + kTrackHeight + 2; }
-
-void TimelineWidget::setStripsOnly(bool on)
+int TimelineWidget::totalHeight() const
 {
-    m_stripsOnly = on;
+    return m_sizes.above + stripsHeight() + kGap + m_sizes.track + m_sizes.below;
+}
+
+void TimelineWidget::setFullScreenSize(bool on)
+{
+    m_sizes = on ? kFullScreenSizes : kWindowSizes;
     m_drag = Drag::None;
-    setAttribute(Qt::WA_TransparentForMouseEvents, on);
     setFixedHeight(totalHeight());
     update();
 }
@@ -83,7 +81,7 @@ QSize TimelineWidget::minimumSizeHint() const { return {200, totalHeight()}; }
 
 QRectF TimelineWidget::contentRect() const
 {
-    return QRectF(kMargin, 0, std::max(width() - 2 * kMargin, 1.0), totalHeight());
+    return QRectF(m_sizes.side, 0, std::max(width() - 2 * m_sizes.side, 1.0), totalHeight());
 }
 
 double TimelineWidget::xForFrame(int frame) const
@@ -112,12 +110,13 @@ void TimelineWidget::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    p.translate(0, m_sizes.above);
     const QRectF r = contentRect();
     const QColor accent = palette().color(QPalette::Highlight);
     if (m_frameCount <= 0) {
         p.setPen(Qt::NoPen);
         p.setBrush(palette().color(QPalette::Mid));
-        p.drawRoundedRect(QRectF(r.left(), stripsHeight() + kGap, r.width(), kTrackHeight), 4, 4);
+        p.drawRoundedRect(QRectF(r.left(), stripsHeight() + kGap, r.width(), m_sizes.track), 4, 4);
         return;
     }
     const int span = std::max(m_frameCount, 1);
@@ -125,7 +124,7 @@ void TimelineWidget::paintEvent(QPaintEvent *)
     const double selRight = xForFrame(m_out + 1);
 
     // Filmstrip
-    const QRectF strip(r.left(), 0, r.width(), kStripHeight);
+    const QRectF strip(r.left(), 0, r.width(), m_sizes.strip);
     {
         QPainterPath clip;
         clip.addRoundedRect(strip, 4, 4);
@@ -161,7 +160,7 @@ void TimelineWidget::paintEvent(QPaintEvent *)
 
     // Waveform: one column per pixel, louder is taller, red marks clipping in the recording.
     if (m_hasAudio) {
-        const QRectF wave(r.left(), kStripHeight + kGap, r.width(), kWaveformHeight);
+        const QRectF wave(r.left(), m_sizes.strip + kGap, r.width(), m_sizes.waveform);
         QPainterPath clip;
         clip.addRoundedRect(wave, 4, 4);
         p.save();
@@ -190,15 +189,8 @@ void TimelineWidget::paintEvent(QPaintEvent *)
         p.restore();
     }
 
-    // Playhead across strips and track
-    const double px = xForFrame(m_current) + r.width() / span / 2 - 1;
-    if (m_stripsOnly) {
-        p.fillRect(QRectF(px, 0, 2, stripsHeight()), Qt::white);
-        return;
-    }
-
     // Track
-    const QRectF track(r.left(), stripsHeight() + kGap, r.width(), kTrackHeight);
+    const QRectF track(r.left(), stripsHeight() + kGap, r.width(), m_sizes.track);
     p.setPen(Qt::NoPen);
     p.setBrush(palette().color(QPalette::Mid));
     p.drawRoundedRect(track, 4, 4);
@@ -232,17 +224,19 @@ void TimelineWidget::paintEvent(QPaintEvent *)
     }
 
     // Handles
-    const auto drawHandle = [&](double x, bool isIn) {
-        const QRectF h(isIn ? x - kHandleWidth / 2 : x - kHandleWidth / 2, track.top(), kHandleWidth, track.height());
+    const auto drawHandle = [&](double x) {
+        const QRectF h(x - m_sizes.handle / 2, track.top(), m_sizes.handle, track.height());
         QPainterPath path;
         path.addRoundedRect(h, 3, 3);
         p.setBrush(accent);
         p.drawPath(path);
         p.fillRect(QRectF(h.center().x() - 0.5, h.top() + h.height() * 0.25, 1, h.height() * 0.5), QColor(255, 255, 255, 204));
     };
-    drawHandle(selLeft, true);
-    drawHandle(selRight, false);
+    drawHandle(selLeft);
+    drawHandle(selRight);
 
+    // Playhead across strips and track
+    const double px = xForFrame(m_current) + r.width() / span / 2 - 1;
     p.fillRect(QRectF(px, 0, 2, track.bottom()), Qt::white);
 }
 
@@ -250,32 +244,43 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event)
 {
     if (m_frameCount <= 0 || event->button() != Qt::LeftButton)
         return;
-    const QPointF pos = event->position();
+    const double x = event->position().x(), y = event->position().y() - m_sizes.above;
     const double trackTop = stripsHeight() + kGap;
+    if (y < 0 || y >= trackTop + m_sizes.track)
+        return;   // the room above and below
+    m_pressX = x;
     m_drag = Drag::Scrub;
-    if (pos.y() >= trackTop) {
+    if (y >= trackTop) {
         const double inX = xForFrame(m_in), outX = xForFrame(m_out + 1);
-        const double dIn = std::abs(pos.x() - inX), dOut = std::abs(pos.x() - outX);
-        if (dIn <= kHandleWidth && dIn <= dOut)
-            m_drag = Drag::In;
-        else if (dOut <= kHandleWidth)
-            m_drag = Drag::Out;
+        const double dIn = std::abs(x - inX), dOut = std::abs(x - outX);
+        if (std::min(dIn, dOut) <= m_sizes.handle) {
+            // When the handles overlap, one hides the other and may have no room to move, so the way
+            // the drag sets off picks between them.
+            m_drag = outX - inX < m_sizes.handle ? Drag::Either : dIn <= dOut ? Drag::In : Drag::Out;
+            return;   // a click on a handle changes nothing
+        }
     }
-    mouseMoveEvent(event);
+    emit scrubbed(frameAt(x));
 }
 
 void TimelineWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (!(event->buttons() & Qt::LeftButton))
+        m_drag = Drag::None;
     const double x = event->position().x();
+    if (m_drag == Drag::Either && x != m_pressX)
+        m_drag = x < m_pressX ? Drag::In : Drag::Out;
     switch (m_drag) {
     case Drag::Scrub: emit scrubbed(frameAt(x)); break;
     case Drag::In:    emit inDragged(frameAt(x)); break;
     case Drag::Out:   emit outDragged(frameAt(x - contentRect().width() / std::max(m_frameCount, 1))); break;
+    case Drag::Either:
     case Drag::None:  break;
     }
 }
 
-void TimelineWidget::mouseReleaseEvent(QMouseEvent *)
+void TimelineWidget::mouseReleaseEvent(QMouseEvent *event)
 {
-    m_drag = Drag::None;
+    if (event->button() == Qt::LeftButton)
+        m_drag = Drag::None;
 }
