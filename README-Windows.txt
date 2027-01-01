@@ -23,6 +23,8 @@ It makes a report file and an email to app.support@andrewrees.com.au.
 
 Languages: English, Cymraeg, Español, 日本語 (View → Language).
 
+DarnToc © 2026–2027 Andrew Rees.
+
 DarnToc uses the Blackmagic RAW SDK. Blackmagic RAW SDK and its API libraries © Blackmagic Design
 Pty. Ltd. All rights reserved. Blackmagic Design, Blackmagic and Blackmagic RAW are trademarks of
 Blackmagic Design Pty. Ltd. DarnToc is not made, endorsed or supported by Blackmagic Design.

@@ -2119,7 +2119,7 @@ void MainWindow::buildMenus()
     help->addSeparator();
     help->addAction(tr("&About DarnToc"), this, [this] {
         QMessageBox::about(this, tr("About DarnToc"),
-            QStringLiteral("<h3>DarnToc %1</h3><p>%2</p><p><small>%3</small></p>").arg(
+            QStringLiteral("<h3>DarnToc %1</h3><p>%2</p><p>© 2026–2027 Andrew Rees</p><p><small>%3</small></p>").arg(
                 QApplication::applicationVersion(),
                 tr("Lossless trims for Blackmagic RAW and ProRes.").toHtmlEscaped(),
                 tr("This application uses the Blackmagic RAW SDK. Blackmagic RAW SDK and its API libraries © Blackmagic Design Pty. Ltd. "
