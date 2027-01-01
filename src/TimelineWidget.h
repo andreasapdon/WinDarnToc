@@ -72,4 +72,6 @@ private:
     QVector<std::pair<int, int>> m_queued;
     Drag m_drag = Drag::None;
     double m_pressX = 0;
+    bool m_handleMoved = false;   // the press on a handle has become a drag
+    int m_dragStart = 0;          // the frame the dragged handle was on
 };

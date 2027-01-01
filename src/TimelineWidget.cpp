@@ -12,6 +12,7 @@
 
 namespace {
 constexpr int kGap = 4;
+constexpr double kDragStarts = 3;   // pixels: a click that slips less than this is still a click
 }
 
 TimelineWidget::TimelineWidget(QWidget *parent) : QWidget(parent)
@@ -249,6 +250,7 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event)
     if (y < 0 || y >= trackTop + m_sizes.track)
         return;   // the room above and below
     m_pressX = x;
+    m_handleMoved = false;
     m_drag = Drag::Scrub;
     if (y >= trackTop) {
         const double inX = xForFrame(m_in), outX = xForFrame(m_out + 1);
@@ -268,15 +270,26 @@ void TimelineWidget::mouseMoveEvent(QMouseEvent *event)
     if (!(event->buttons() & Qt::LeftButton))
         m_drag = Drag::None;
     const double x = event->position().x();
-    if (m_drag == Drag::Either && x != m_pressX)
-        m_drag = x < m_pressX ? Drag::In : Drag::Out;
-    switch (m_drag) {
-    case Drag::Scrub: emit scrubbed(frameAt(x)); break;
-    case Drag::In:    emit inDragged(frameAt(x)); break;
-    case Drag::Out:   emit outDragged(frameAt(x - contentRect().width() / std::max(m_frameCount, 1))); break;
-    case Drag::Either:
-    case Drag::None:  break;
+    if (m_drag == Drag::Scrub)
+        emit scrubbed(frameAt(x));
+    if (m_drag == Drag::Scrub || m_drag == Drag::None)
+        return;
+
+    // A handle moves as far as the mouse does, wherever on it the drag began.
+    const double moved = x - m_pressX;
+    if (!m_handleMoved) {
+        if (std::abs(moved) < kDragStarts)
+            return;
+        m_handleMoved = true;
+        if (m_drag == Drag::Either)
+            m_drag = moved < 0 ? Drag::In : Drag::Out;
+        m_dragStart = m_drag == Drag::In ? m_in : m_out;
     }
+    const int frame = m_dragStart + int(std::lround(moved / contentRect().width() * m_frameCount));
+    if (m_drag == Drag::In)
+        emit inDragged(frame);
+    else
+        emit outDragged(frame);
 }
 
 void TimelineWidget::mouseReleaseEvent(QMouseEvent *event)

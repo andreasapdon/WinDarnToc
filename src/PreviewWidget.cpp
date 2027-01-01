@@ -5,7 +5,7 @@
 
 PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent)
 {
-    setMinimumSize(320, 180);
+    setMinimumSize(320, 60);   // low enough for the whole window to fit a small screen with the queue open
     setAttribute(Qt::WA_OpaquePaintEvent);
 
     const auto overlay = [this](const QString &style) {

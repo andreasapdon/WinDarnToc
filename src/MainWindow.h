@@ -30,13 +30,13 @@ class QFrame;
 class QueuePanel;
 class PreviewWidget;
 class QComboBox;
-class QHBoxLayout;
 class QLabel;
 class QMenu;
 class QPushButton;
 class QSlider;
 class QToolButton;
 class TimelineWidget;
+class WrappingRow;
 
 /// The DarnToc window: preview, filmstrip/waveform timeline, transport, In/Out and export.
 class MainWindow : public QMainWindow
@@ -71,7 +71,7 @@ private:
     void openFirstOf(const QStringList &candidates, const ClipFolder &folder, bool forward, const QStringList &skipped = {});
 
     // Keep, discard and stars
-    void buildRatingBar(QHBoxLayout *row);
+    void buildRatingBar(WrappingRow *row);
     ClipRating rating() const { return m_ratings.rating(m_ratingKey); }
     void toggleMark(ClipRating::Mark mark);
     void setStars(int stars);
@@ -176,6 +176,7 @@ private:
     void buildMenus();
     void buildQueueDock();
     void placeQueueDock(bool left);
+    void keepOnScreen();
     void addCurrentRangeToQueue();
     void removeQueueItem(const QUuid &id);
     void renameQueueItem(const QUuid &id);
@@ -273,6 +274,7 @@ private:
     QWidget *m_topBar = nullptr;
     QWidget *m_controlsBar = nullptr;
     QWidget *m_readoutsBar = nullptr;
+    WrappingRow *m_readouts = nullptr;
     QPushButton *m_lookButton = nullptr;
     QMenu *m_lookMenu = nullptr;
     QAction *m_fullViewAction = nullptr;

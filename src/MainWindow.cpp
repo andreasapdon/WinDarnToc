@@ -14,6 +14,7 @@
 #include "QueuePanel.h"
 #include "TimelineWidget.h"
 #include "Waveform.h"
+#include "WrappingRow.h"
 #include "braw/BrawClip.h"
 
 #include <QAction>
@@ -47,6 +48,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSettings>
@@ -173,7 +175,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     setAcceptDrops(true);
     setFocusPolicy(Qt::StrongFocus);
     updateControls();
-    resize(1100, 780);
+    resize(QSize(1100, 780).boundedTo(screen()->availableSize() - QSize(0, 40)));   // 40: the title bar
     QSettings settings;
     restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
     queueChanged();
@@ -211,12 +213,11 @@ void MainWindow::buildUi()
     // Bars are widgets of their own, so the picture-only view can hide them.
     const auto addBar = [central, layout] {
         auto *bar = new QWidget(central);
-        auto *row = new QHBoxLayout(bar);
-        row->setContentsMargins(0, 0, 0, 0);
+        auto *row = new WrappingRow(bar);
         layout->addWidget(bar);
         return std::pair(bar, row);
     };
-    QHBoxLayout *top = nullptr;
+    WrappingRow *top = nullptr;
     std::tie(m_topBar, top) = addBar();
     auto *openButton = new QPushButton(tr("Open…"), central);
     openButton->setToolTip(tr("Open a .braw or ProRes .mov clip (Ctrl+O). You can also drag one onto the window."));
@@ -240,7 +241,8 @@ void MainWindow::buildUi()
     top->addWidget(openButton);
     top->addWidget(m_previousClipButton);
     top->addWidget(m_nextClipButton);
-    top->addWidget(m_clipLabel, 1);
+    top->addWidget(m_clipLabel, true);
+    top->startGroup(true);
     top->addWidget(m_infoButton);
     top->addWidget(m_addQueueButton);
     top->addWidget(m_queueButton);
@@ -264,7 +266,7 @@ void MainWindow::buildUi()
     layout->addWidget(m_timeline);
 
     // Transport and actions
-    QHBoxLayout *controls = nullptr;
+    WrappingRow *controls = nullptr;
     std::tie(m_controlsBar, controls) = addBar();
     controls->setSpacing(10);
     m_goInButton = makeTransportButton(QStyle::SP_MediaSkipBackward, tr("Jump to the In point (Up)"));
@@ -282,6 +284,7 @@ void MainWindow::buildUi()
     for (QToolButton *b : {m_goInButton, m_backButton, m_playButton, m_forwardButton, m_goOutButton})
         controls->addWidget(b);
     controls->addWidget(verticalDivider(central));
+    controls->startGroup(false);
     controls->addWidget(m_muteButton);
     m_keepsViewSettings = QSettings().value(QStringLiteral("preview/keepSettings"), false).toBool();
     m_boostButton = new QPushButton(central);
@@ -301,7 +304,7 @@ void MainWindow::buildUi()
     connect(m_outButton, &QPushButton::clicked, this, &MainWindow::setOut);
     controls->addWidget(m_inButton);
     controls->addWidget(m_outButton);
-    controls->addStretch(1);
+    controls->startGroup(true);
 
     m_lookButton = new QPushButton(central);
     m_lookButton->setAccessibleName(tr("Preview LUT"));
@@ -336,8 +339,7 @@ void MainWindow::buildUi()
     controls->addWidget(m_exportButton);
 
     // Readouts
-    QHBoxLayout *readouts = nullptr;
-    std::tie(m_readoutsBar, readouts) = addBar();
+    std::tie(m_readoutsBar, m_readouts) = addBar();
     QFont mono(QStringLiteral("Consolas"));
     mono.setStyleHint(QFont::Monospace);
     m_positionLabel = new QPushButton(central);
@@ -357,15 +359,11 @@ void MainWindow::buildUi()
     connect(m_outLabel, &QPushButton::clicked, this, [this] { openEntry(EntryTarget::OutPoint); });
     m_durationLabel = new QLabel(central);
     m_durationLabel->setFont(mono);
-    readouts->addWidget(m_positionLabel);
-    readouts->addStretch(1);
-    readouts->addWidget(m_inLabel);
-    readouts->addStretch(1);
-    readouts->addWidget(m_outLabel);
-    readouts->addStretch(1);
-    readouts->addWidget(m_durationLabel);
-    readouts->addStretch(1);
-    buildRatingBar(readouts);
+    for (QWidget *w : std::initializer_list<QWidget *>{m_positionLabel, m_inLabel, m_outLabel, m_durationLabel}) {
+        m_readouts->addWidget(w);
+        m_readouts->startGroup(true);
+    }
+    buildRatingBar(m_readouts);
 
     // Nothing but the window takes the keyboard, so Space, J/K/L and the arrows always reach it.
     for (QWidget *w : central->findChildren<QWidget *>())
@@ -631,6 +629,15 @@ void MainWindow::updateLabels()
     m_inLabel->setText(tr("In %1  %2").arg(m_inFrame).arg(timecode(m_inFrame)));
     m_outLabel->setText(tr("Out %1  %2").arg(m_outFrame).arg(timecode(m_outFrame)));
     m_durationLabel->setText(tr("Duration %1 fr  %2").arg(selection).arg(durationText(selection, m_clip->frameRate())));
+    // Room for the numbers to reach the clip's longest, so the readouts don't jump between lines as it plays.
+    const auto keepRoom = [this](QWidget *readout, int number) {
+        const auto digits = QString::number(frameCount()).size() - QString::number(number).size();
+        m_readouts->setRoomToGrow(readout, int(digits) * readout->fontMetrics().horizontalAdvance(QLatin1Char('0')));
+    };
+    keepRoom(m_positionLabel, m_currentFrame);
+    keepRoom(m_inLabel, m_inFrame);
+    keepRoom(m_outLabel, m_outFrame);
+    keepRoom(m_durationLabel, selection);
     m_timeline->setPositions(m_currentFrame, m_inFrame, m_outFrame);
 }
 
@@ -1621,28 +1628,27 @@ void MainWindow::setKeepsViewSettings(bool on)
 // ---- Keep, discard and stars -----------------------------------------------------------------
 
 /// Keep, Discard and five stars for the open clip, at the end of the row under the picture.
-void MainWindow::buildRatingBar(QHBoxLayout *row)
+void MainWindow::buildRatingBar(WrappingRow *row)
 {
-    const auto add = [this, row](const QString &tip) {
+    const auto add = [this](QLayout *to, const QString &tip) {
         auto *button = new QPushButton(this);
         button->setFlat(true);
         button->setCursor(Qt::PointingHandCursor);
         button->setToolTip(tip);
-        row->addWidget(button);
+        to->addWidget(button);
         return button;
     };
-    m_keepButton = add(tr("Mark this clip to keep (P). Press again to clear."));
-    m_discardButton = add(tr("Mark this clip to discard (X). Press again to clear. The file is not deleted."));
+    m_keepButton = add(row, tr("Mark this clip to keep (P). Press again to clear."));
+    m_discardButton = add(row, tr("Mark this clip to discard (X). Press again to clear. The file is not deleted."));
     connect(m_keepButton, &QPushButton::clicked, this, [this] { toggleMark(ClipRating::Mark::Keep); });
     connect(m_discardButton, &QPushButton::clicked, this, [this] { toggleMark(ClipRating::Mark::Discard); });
     auto *stars = new QHBoxLayout();
     stars->setSpacing(0);
     row->addLayout(stars);
     for (int n = 1; n <= ClipRating::kMaxStars; n++) {
-        QPushButton *star = add(tr("Give this clip 1 to 5 stars (1–5). 0 clears them."));
+        QPushButton *star = add(stars, tr("Give this clip 1 to 5 stars (1–5). 0 clears them."));
         star->setAccessibleName(QStringLiteral("%1 %2").arg(tr("Stars")).arg(n));
         star->setFixedWidth(24);
-        stars->addWidget(star);
         connect(star, &QPushButton::clicked, this, [this, n] { setStars(rating().stars == n ? 0 : n); });
         m_starButtons << star;
     }
@@ -2145,6 +2151,8 @@ void MainWindow::buildQueueDock()
 
     connect(m_queueDock, &QDockWidget::visibilityChanged, this, [this] {
         m_queueButton->setChecked(m_queueDock->isVisible());
+        if (m_queueDock->isVisible())
+            QTimer::singleShot(0, this, &MainWindow::keepOnScreen);   // once the window has made room for it
     });
     connect(m_queueButton, &QPushButton::clicked, this, [this](bool on) { m_queueDock->setVisible(on); });
 
@@ -2163,6 +2171,17 @@ void MainWindow::placeQueueDock(bool left)
     removeDockWidget(m_queueDock);
     addDockWidget(left ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea, m_queueDock);
     m_queueDock->setVisible(visible);
+}
+
+/// A small window has to grow when the queue opens. Near the edge of the screen it would grow off it.
+void MainWindow::keepOnScreen()
+{
+    if (m_fullView || isMaximized() || isMinimized() || isFullScreen() || width() > minimumSizeHint().width())
+        return;
+    const QRect space = screen()->availableGeometry(), frame = frameGeometry();
+    const int left = qMax(space.left(), qMin(frame.left(), space.right() + 1 - frame.width()));
+    const int top = qMax(space.top(), qMin(frame.top(), space.bottom() + 1 - frame.height()));
+    move(left, top);
 }
 
 // ---- Queue -----------------------------------------------------------------------------------
