@@ -18,7 +18,7 @@ const Item kClip[] = {
     {"start_timecode", QT_TRANSLATE_NOOP("ClipInfo", "Start timecode")}, {"lens_type", QT_TRANSLATE_NOOP("ClipInfo", "Lens")},
     {"firmware_version", QT_TRANSLATE_NOOP("ClipInfo", "Firmware")}, {"date_recorded", QT_TRANSLATE_NOOP("ClipInfo", "Recorded")},
     {"clip_number", QT_TRANSLATE_NOOP("ClipInfo", "Clip")}, {"reel_name", QT_TRANSLATE_NOOP("ClipInfo", "Reel")},
-    {"scene", nullptr}, {"take", nullptr}, {"good_take", nullptr}, {"camera_number", nullptr}, {"location", nullptr},
+    {"missing_frames", nullptr}, {"scene", nullptr}, {"take", nullptr}, {"good_take", nullptr}, {"camera_number", nullptr}, {"location", nullptr},
     {"braw_compression_ratio", QT_TRANSLATE_NOOP("ClipInfo", "Compression")}, {"shutter_type", nullptr},
     {"viewing_gamma", QT_TRANSLATE_NOOP("ClipInfo", "Gamma")}, {"viewing_gamut", QT_TRANSLATE_NOOP("ClipInfo", "Gamut")},
     {"post_3dlut_embedded_title", QT_TRANSLATE_NOOP("ClipInfo", "Embedded LUT")},

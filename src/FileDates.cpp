@@ -17,9 +17,38 @@
 
 namespace FileDates {
 
+namespace {
+/// A CinemaDNG clip's files. Just the path itself for any other clip.
+QStringList filesOf(const QString &path, const QStringList &patterns)
+{
+    if (!QFileInfo(path).isDir())
+        return {path};
+    QStringList files;
+    const QDir folder(path);
+    for (const QString &name : folder.entryList(patterns, QDir::Files, QDir::Name))
+        if (!name.startsWith(QLatin1String("._")))   // what macOS leaves on exFAT cards
+            files << folder.filePath(name);
+    return files;
+}
+
+/// Applies `change` to each of the clip's files, then to its folder, and reports the first problem.
+template <typename Change>
+bool forEachFile(const QString &path, QString *error, Change change)
+{
+    QStringList files = filesOf(path, {QStringLiteral("*.dng"), QStringLiteral("*.wav")});
+    if (QFileInfo(path).isDir())
+        files << path;
+    bool ok = true;
+    for (const QString &file : std::as_const(files))
+        if (!change(file, ok ? error : nullptr))
+            ok = false;
+    return ok;
+}
+}
+
 Dates read(const QString &path)
 {
-    QFileInfo info(path);
+    QFileInfo info(filesOf(path, {QStringLiteral("*.dng")}).value(0, path));
     info.refresh();
     return {info.birthTime(), info.lastModified()};
 }
@@ -54,7 +83,7 @@ bool setTimes(const QString &path, const QDateTime &created, const QDateTime &mo
         return true;
     HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(path).utf16()), FILE_WRITE_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);   // which folders need
     if (file == INVALID_HANDLE_VALUE) {
         if (error) *error = qt_error_string(int(GetLastError()));
         return false;
@@ -69,20 +98,25 @@ bool setTimes(const QString &path, const QDateTime &created, const QDateTime &mo
 }
 }
 
+bool set(const QString &path, const Dates &dates, QString *error) { return setTimes(path, dates.created, dates.modified, error); }
+
 bool correct(const QString &path, const QDateTime &date, QString *error)
 {
-    const Dates d = read(path);
     const QDateTime limit = QDateTime::currentDateTime().addSecs(toleranceSeconds);
-    QDateTime created = d.created, modified = d.modified;
-    if (modified.isValid() && modified > limit) modified = date;
-    if (created.isValid() && created > limit) created = date;
-    if (created.isValid() && modified.isValid() && created > modified) created = modified;
-    return setTimes(path, created != d.created ? created : QDateTime(), modified != d.modified ? modified : QDateTime(), error);
+    return forEachFile(path, error, [&](const QString &file, QString *problem) {
+        const QFileInfo info(file);
+        const Dates d{info.birthTime(), info.lastModified()};
+        QDateTime created = d.created, modified = d.modified;
+        if (modified.isValid() && modified > limit) modified = date;
+        if (created.isValid() && created > limit) created = date;
+        if (created.isValid() && modified.isValid() && created > modified) created = modified;
+        return setTimes(file, created != d.created ? created : QDateTime(), modified != d.modified ? modified : QDateTime(), problem);
+    });
 }
 
 bool stamp(const QString &path, const QDateTime &date, QString *error)
 {
-    return setTimes(path, date, date, error);
+    return forEachFile(path, error, [&](const QString &file, QString *problem) { return setTimes(file, date, date, problem); });
 }
 
 } // namespace FileDates

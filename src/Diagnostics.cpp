@@ -1,6 +1,7 @@
 #include "Diagnostics.h"
 
 #include "Log.h"
+#include "cinemadng/DngSequence.h"
 #include "braw/BrawClip.h"
 
 #include <QApplication>
@@ -380,7 +381,7 @@ QString describeFile(const QString &path)
     const QFileInfo info(path);
     QStringList parts{QDir::toNativeSeparators(path)};
     if (info.exists())
-        parts << QStringLiteral("%1 GB").arg(double(info.size()) / 1e9, 0, 'f', 2);
+        parts << QStringLiteral("%1 GB").arg(double(info.isDir() ? DngSequence::size(path) : info.size()) / 1e9, 0, 'f', 2);
     const QStorageInfo storage(path);
     if (storage.isValid()) {
         if (!storage.displayName().isEmpty())

@@ -5,6 +5,7 @@
 // actually stop is to end the process doing the writing. Same protocol as the Mac version:
 //   p <n>        SDK progress callbacks so far (about 1.12 per frame)
 //   f <x>        progress fraction 0…1 (formats whose trimmer reports one)
+//   made         the destination folder is there, and it's the helper that made it (CinemaDNG)
 //   log <text>   a line for DarnToc's log
 //   done         the trim finished
 //   err <text>   the trim failed
@@ -36,6 +37,8 @@ public:
     int callbacks() const { return m_callbacks; }
     /// Progress as 0…1 for formats that report one, otherwise -1.
     double fraction() const { return m_fraction; }
+    /// True once the child has made the destination folder itself, so that deleting it is safe.
+    bool madeFolder() const { return m_madeFolder; }
 
 signals:
     /// Exactly once. `stopped`: stop() ended it.
@@ -50,6 +53,7 @@ private:
     QByteArray m_pending;
     int m_callbacks = 0;
     double m_fraction = -1;
+    bool m_madeFolder = false;
     bool m_done = false;
     bool m_stopped = false;
     bool m_reported = false;

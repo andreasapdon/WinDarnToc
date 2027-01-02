@@ -36,10 +36,11 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
     QString html = QStringLiteral("<style>body{margin:20px;} h1{font-size:22pt;} h2{font-size:15pt; margin-top:18px;} "
                                   "td{padding:2px 14px 2px 0;} .key{font-family:Consolas,monospace; font-weight:bold;}</style>");
     html += QStringLiteral("<h1>%1</h1>").arg(tr("DarnToc Help").toHtmlEscaped());
-    html += para(tr("DarnToc: find the frames you want in a Blackmagic RAW or ProRes clip and save them as a new, lossless file in the same format."));
+    html += para(tr("DarnToc: find the frames you want in a Blackmagic RAW, ProRes or CinemaDNG clip and save them as a new, lossless clip in the same format."));
 
     html += topic(tr("Open a clip"),
         para(tr("Press Ctrl+O, or drag a .braw or ProRes .mov file onto the window. You can also right-click a clip in Explorer and choose Open with → DarnToc."))
+        + para(tr("A CinemaDNG clip is a folder with one .dng file per frame. Drag the folder onto the window, or press Ctrl+O and choose any frame in it. Each clip needs a folder of its own."))
         + para(tr("Press Ctrl+→ to open the next clip in the same folder, or Ctrl+← for the previous one, in Explorer's name order. It works in the picture-only view too. Files DarnToc can't open are skipped."))
         + para(tr("Very large clips open quickly. Nothing is copied until you export.")));
 
@@ -69,6 +70,7 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
 
     html += topic(tr("Export one range"),
         para(tr("Press Ctrl+E (Export Trim…) and choose where to save. Frames are copied exactly as recorded. Nothing is re-encoded, so quality is identical to the original, and DaVinci Resolve treats the file just like the original: Blackmagic RAW stays Blackmagic RAW, ProRes stays ProRes."))
+        + para(tr("A CinemaDNG trim is a new folder, with exact copies of the frames under their own names, and the WAV sound cut to match. An existing folder is never replaced: a number is added to the name instead."))
         + para(tr("A progress window shows how much has been written and roughly how long is left. Big ranges can take several minutes, especially from an external drive.")));
 
     html += topic(tr("Export several ranges: the queue"),
@@ -79,7 +81,7 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         + para(tr("Prefer the queue on the left? Choose View → Export Queue on Left. DarnToc remembers your choice.")));
 
     html += topic(tr("How exports are kept safe"),
-        para(tr("Every export is first written as “name.partial.braw” (or “name.partial.mov” for ProRes). When the copy finishes, the app reopens the new file and checks it has exactly the right number of frames. Only then is it renamed to its final name."))
+        para(tr("Every export is first written as “name.partial.braw” (or “name.partial.mov” for ProRes, or a folder “name.partial” for CinemaDNG). When the copy finishes, the app reopens the new clip and checks it has exactly the right number of frames. Only then is it renamed to its final name."))
         + para(tr("If an export fails, is cancelled, or the PC is interrupted, you won't be left with a damaged file that looks like a finished clip. The PC also won't go to sleep during an export."))
         + para(tr("In the queue, existing files are never overwritten: a number is added to the name instead.")));
 
@@ -93,9 +95,10 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
         + para(tr("The 1/2 menu sets preview resolution. Lower is smoother when scrubbing; exports are always full resolution."))
         + para(tr("The sun button brightens or darkens the preview by up to 5 stops, for clips too dark or bright to judge. It goes back to 0 for each clip you open. Exported files are not changed."))
         + para(tr("If a clip was shot at the wrong white balance, the sun button also has temperature and tint. T makes the preview warmer and V cooler; Shift+T makes it more magenta and Shift+V greener. Exported files are not changed."))
-        + para(tr("For Blackmagic RAW this changes the clip's own white balance setting, and DarnToc shows the temperature in kelvin. ProRes has no such setting, so there it's an approximation, for viewing only."))
+        + para(tr("For Blackmagic RAW and CinemaDNG this changes how the camera's raw data is developed, and DarnToc shows the temperature in kelvin. ProRes has no such setting, so there it's an approximation, for viewing only."))
         + para(tr("Exposure, temperature, tint and volume go back to 0 for each clip. To go through several similar clips, choose View → Keep Exposure, Colour and Volume for Next Clip, or tick it under the sun or dB button. DarnToc remembers your choice."))
         + para(tr("ProRes clips are shown as recorded until you choose a LUT, so log footage such as Apple Log looks flat. Your own LUTs can't be used on ProRes RAW."))
+        + para(tr("DarnToc develops CinemaDNG to a normal picture itself, so it may look a little different in Resolve. Your own LUTs can't be used on it."))
         + para(tr("Press M to mute or unmute playback sound.")));
 
     html += topic(tr("Picture only, full screen"),
@@ -149,7 +152,7 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent)
     html += topic(tr("If something goes wrong"),
         bullets({tr("\"Can't find … Is its drive connected?\": the queue refers to a clip on a drive that isn't connected. Connect it and try again."),
                  tr("An export problem message explains what failed; nothing is saved for that range."),
-                 tr("A leftover \".partial.braw\" or \".partial.mov\" file can only come from a crash or the app being ended. It's safe to delete."),
+                 tr("A leftover \".partial.braw\" or \".partial.mov\" file, or \".partial\" folder, can only come from a crash or the app being ended. It's safe to delete."),
                  tr("Anything else: choose Help → Send Error Report…. It makes a report file and an email to the developer (you see the email before it's sent).")}));
 
     browser->setHtml(html);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(DarnToc VERSION 2.1.1 LANGUAGES C CXX)
+project(DarnToc VERSION 2.2.0 LANGUAGES C CXX)
 
 # As shown to people: 1.7, not 1.7.0. (The project version keeps three parts for the Windows resource.)
 string(REGEX REPLACE "\\.0$" "" DARNTOC_VERSION "${PROJECT_VERSION}")
@@ -100,10 +100,18 @@ qt_add_executable(DarnToc WIN32
     src/ClipFolder.h src/ClipFolder.cpp
     src/ClipRatings.h src/ClipRatings.cpp
     src/WhiteBalance.h src/WhiteBalance.cpp
+    src/ColourMath.h
     src/SoundBoost.h
     src/braw/BrawClip.h src/braw/BrawClip.cpp
     src/prores/ProResClip.h src/prores/ProResClip.cpp
     src/prores/MovTrim.h src/prores/MovTrim.cpp
+    src/cinemadng/DngClip.h src/cinemadng/DngClip.cpp
+    src/cinemadng/DngFile.h src/cinemadng/DngFile.cpp
+    src/cinemadng/DngPicture.h src/cinemadng/DngPicture.cpp
+    src/cinemadng/DngSequence.h src/cinemadng/DngSequence.cpp
+    src/cinemadng/JPEG12.h src/cinemadng/JPEG12.cpp
+    src/cinemadng/LosslessJpeg.h src/cinemadng/LosslessJpeg.cpp
+    src/cinemadng/WavFile.h src/cinemadng/WavFile.cpp
     "${BRAW_SDK_DIR}/Include/BlackmagicRawAPIDispatch.cpp"
     "${BRAW_GEN_DIR}/BlackmagicRawAPI_i.c"
     "${BRAW_GEN_DIR}/BlackmagicRawAPI.h"

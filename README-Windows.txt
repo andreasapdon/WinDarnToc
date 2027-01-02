@@ -1,8 +1,8 @@
-﻿DarnToc for Blackmagic RAW (Windows)
+DarnToc for Blackmagic RAW (Windows)
 ====================================
 
-Lossless trims of Blackmagic RAW (.braw) and ProRes (.mov) clips: find the frames you want and save
-them as a new file in the same format. Nothing is re-encoded.
+Lossless trims of Blackmagic RAW (.braw), ProRes (.mov) and CinemaDNG (folders of .dng) clips: find the
+frames you want and save them as a new clip in the same format. Nothing is re-encoded.
 
 Running it
 ----------

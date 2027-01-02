@@ -20,6 +20,9 @@ int main(int argc, char *argv[])
     // "DarnToc.exe --trim-helper <source> <destination> <start> <count>": run one trim and exit.
     if (argc >= 2 && std::strcmp(argv[1], TrimHelperChild::flag) == 0) {
         QCoreApplication helperApp(argc, argv);   // for Unicode arguments
+        QCoreApplication::setOrganizationName(QStringLiteral("DarnToc"));
+        QCoreApplication::setApplicationName(QStringLiteral("DarnToc"));
+        Translation::install({});   // what goes wrong is shown to the user
         TrimHelperChild::run(helperApp.arguments().mid(2));
     }
 

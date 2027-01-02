@@ -2,7 +2,8 @@
 
 // Cameras with a wrongly set clock can give clips a file date in the future. DarnToc only ever
 // changes the file system dates (Created / Modified), never the clip's contents, so the timecode and
-// metadata inside the .braw stay exactly as recorded. Port of the Mac FileDates.swift.
+// metadata inside the clip stay exactly as recorded. A CinemaDNG clip is a folder: its dates are its first
+// frame's, and changing them changes every frame, its sound and the folder. Port of the Mac FileDates.swift.
 
 #include <QDateTime>
 #include <QDialog>
@@ -17,6 +18,8 @@ constexpr int toleranceSeconds = 60;
 
 struct Dates { QDateTime created; QDateTime modified; };
 Dates read(const QString &path);
+/// Sets one file's dates; an invalid one is left alone.
+bool set(const QString &path, const Dates &dates, QString *error);
 /// The latest of the file's dates if it's ahead of this PC's clock, otherwise invalid.
 QDateTime futureDate(const QString &path);
 /// Replaces only the dates that are in the future (a correct Created date is kept), keeping

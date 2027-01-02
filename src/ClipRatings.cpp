@@ -1,6 +1,7 @@
 #include "ClipRatings.h"
 
 #include "Log.h"
+#include "cinemadng/DngSequence.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -83,7 +84,7 @@ void RatingLibrary::load()
 QString RatingLibrary::key(const QString &path)
 {
     const QFileInfo file(path);
-    return file.exists() ? QStringLiteral("%1/%2").arg(file.size()).arg(file.fileName()) : QString();
+    return file.exists() ? QStringLiteral("%1/%2").arg(file.isDir() ? DngSequence::size(path) : file.size()).arg(file.fileName()) : QString();
 }
 
 bool RatingLibrary::set(const ClipRating &rating, const QString &key, QString *error)

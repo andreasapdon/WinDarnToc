@@ -2,6 +2,7 @@
 
 // Runs export jobs one after another. Every job writes to "<name>.partial.braw", is reopened and
 // frame-counted, and only then renamed, so an interrupted or bad export never looks like a clip.
+// A CinemaDNG trim is a folder, "<name>.partial" until it's finished. An existing folder is never replaced.
 // Port of the Mac Exporter.swift.
 
 #include <QDateTime>
@@ -21,7 +22,8 @@ struct ExportJob
     qint64 frameCount = 0;
     qint64 sourceFrameCount = 0;
     QString destination;
-    /// Overwrite an existing file at `destination` (the save dialog already asked). Otherwise pick a free name.
+    /// Overwrite an existing file at `destination` (the save dialog already asked). Otherwise, and always for
+    /// a CinemaDNG folder, pick a free name.
     bool overwrite = false;
     /// Queue item this job came from, if any.
     QUuid queueItemId;
@@ -58,6 +60,8 @@ public:
     /// Free space on the drive holding `folder`, or -1 if Windows won't say.
     static qint64 freeBytes(const QString &folder);
     static QString gigabytes(qint64 bytes);
+    /// `path`, or if that's taken the same name with a number.
+    static QString freePath(const QString &path, bool isFolder);
     static QString clock(double seconds);
 
 signals:
@@ -71,11 +75,13 @@ private:
     void startJob();
     void onHelperFinished(bool success, const QString &error, bool stopped);
     void onVerified(qint64 frames, const QString &error);
+    void moveIntoPlace(int attempt);
+    /// Deletes what this export has written so far, and nothing else.
+    void removePartial();
     void jobDone();
     void finishRun();
     void pollProgress();
-    static QString freePath(const QString &path);
-    static QString partialPath(const QString &destination);
+    static QString partialPath(const QString &destination, bool isFolder);
 
     QList<ExportJob> m_jobs;
     int m_jobIndex = 0;   // 1-based while running
@@ -85,6 +91,8 @@ private:
     QString m_currentName;
     QString m_currentDestination;
     QString m_currentPartial;
+    bool m_currentIsFolder = false;
+    bool m_madeFolder = false;   // the helper made m_currentPartial, so it's ours to delete
     QPointer<TrimHelperProcess> m_helper;
     QElapsedTimer m_started;
     QElapsedTimer m_jobStarted;

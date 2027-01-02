@@ -2,6 +2,7 @@
 
 #include "Log.h"
 #include "braw/BrawClip.h"
+#include "cinemadng/DngClip.h"
 #include "prores/ProResClip.h"
 
 #include <QCoreApplication>
@@ -64,25 +65,29 @@ void TrimHelperChild::run(const QStringList &args)
 
     const QString source = args[0];
     const QString destination = args[1];
-    if (Clip::formatOf(source) == ClipFormat::ProRes) {
+    if (const ClipFormat format = Clip::formatOf(source); format != ClipFormat::Braw) {
         int last = -1;
         QString error, note;
         QElapsedTimer timer;
         timer.start();
-        const bool ok = ProResClip::trim(source, destination, start, count, [&last](double fraction) {
+        const auto progress = [&last](double fraction) {
             const int step = int(fraction * 1000);
             if (step != last) {
                 last = step;
                 send(QStringLiteral("f %1").arg(fraction, 0, 'f', 4));
             }
-        }, &error, &note);
+        };
+        const bool isDng = format == ClipFormat::CinemaDng;
+        const bool ok = isDng ? DngClip::trim(source, destination, start, count, [] { send(QStringLiteral("made")); }, progress,
+                                              [](const QString &m) { send(QStringLiteral("log ") + m); }, &error)
+                              : ProResClip::trim(source, destination, start, count, progress, &error, &note);
         if (!note.isEmpty())
             send(QStringLiteral("log ") + note);
         if (ok) {
             const double seconds = std::max(0.001, timer.elapsed() / 1000.0);
-            const double mb = QFileInfo(destination).size() / 1048576.0;
-            send(QStringLiteral("log ProRes copy: %1 MB in %2 s (%3 MB/s)")
-                     .arg(mb, 0, 'f', 0).arg(seconds, 0, 'f', 1).arg(mb / seconds, 0, 'f', 0));
+            const double mb = (isDng ? DngSequence::size(destination) : QFileInfo(destination).size()) / 1048576.0;
+            send(QStringLiteral("log %1 copy: %2 MB in %3 s (%4 MB/s)")
+                     .arg(isDng ? QStringLiteral("CinemaDNG") : QStringLiteral("ProRes")).arg(mb, 0, 'f', 0).arg(seconds, 0, 'f', 1).arg(mb / seconds, 0, 'f', 0));
         }
         send(ok ? QStringLiteral("done") : QStringLiteral("err ") + error);
         quitNow(ok ? 0 : 1);
@@ -199,6 +204,8 @@ void TrimHelperProcess::handleLine(const QString &line)
         m_callbacks = line.mid(2).toInt();
     } else if (line.startsWith(QLatin1String("f "))) {
         m_fraction = qBound(0.0, line.mid(2).toDouble(), 1.0);
+    } else if (line == QLatin1String("made")) {
+        m_madeFolder = true;
     } else if (line.startsWith(QLatin1String("log "))) {
         Log::info(QStringLiteral("Helper: ") + line.mid(4));
     } else if (line == QLatin1String("done")) {

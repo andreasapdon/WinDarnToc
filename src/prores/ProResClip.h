@@ -23,6 +23,7 @@ public:
     static bool trim(const QString &source, const QString &destination, quint64 startFrame, quint64 frameCount,
                      const std::function<void(double)> &progress, QString *error, QString *note = nullptr);
 
+    ClipFormat format() const override { return ClipFormat::ProRes; }
     QString path() const override { return m_path; }
     quint64 frameCount() const override { return m_frameCount; }
     float frameRate() const override { return m_frameRate; }

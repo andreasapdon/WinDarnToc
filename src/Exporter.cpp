@@ -4,6 +4,7 @@
 #include "Log.h"
 #include "TrimHelper.h"
 #include "Clip.h"
+#include "cinemadng/DngSequence.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -93,9 +94,11 @@ void Exporter::startJob()
     m_skipping = false;
     m_jobStarted.start();
 
-    m_currentDestination = job.overwrite ? job.destination : freePath(job.destination);
+    m_currentIsFolder = Clip::formatOf(job.sourcePath) == ClipFormat::CinemaDng;
+    m_madeFolder = false;
+    m_currentDestination = job.overwrite && !m_currentIsFolder ? job.destination : freePath(job.destination, m_currentIsFolder);
     m_currentName = QFileInfo(m_currentDestination).fileName();
-    m_currentPartial = partialPath(m_currentDestination);
+    m_currentPartial = partialPath(m_currentDestination, m_currentIsFolder);
     m_currentJobBytes = expectedBytes(job);
     m_currentJobFrames = qMax<qint64>(job.frameCount, 1);
     Log::info(QStringLiteral("Export %1/%2: %3 frames %4+%5 → %6").arg(m_jobIndex).arg(m_jobs.size())
@@ -109,7 +112,8 @@ void Exporter::startJob()
         jobDone();
         return;
     }
-    QFile::remove(m_currentPartial);
+    if (!m_currentIsFolder)
+        QFile::remove(m_currentPartial);
 
     // The trim runs in a helper process so Cancel can stop it outright (the SDK ignores Abort).
     auto *helper = new TrimHelperProcess(this);
@@ -122,6 +126,7 @@ void Exporter::onHelperFinished(bool success, const QString &error, bool stopped
 {
     TrimHelperProcess *helper = m_helper;
     const int callbacks = helper ? helper->callbacks() : 0;
+    m_madeFolder = helper && helper->madeFolder();
     m_helper = nullptr;
     if (helper)
         helper->deleteLater();
@@ -129,7 +134,7 @@ void Exporter::onHelperFinished(bool success, const QString &error, bool stopped
     const ExportJob &job = m_jobs[m_jobIndex - 1];
     if (!success) {
         // The helper has exited, so nothing is writing the partial file any more.
-        QFile::remove(m_currentPartial);
+        removePartial();
         if (m_cancelling || (stopped && !m_skipping)) {
             Log::info(QStringLiteral("Export cancelled"));
             m_cancelling = true;
@@ -170,23 +175,37 @@ void Exporter::onVerified(qint64 frames, const QString &error)
 {
     const ExportJob &job = m_jobs[m_jobIndex - 1];
     if (frames < 0) {
-        QFile::remove(m_currentPartial);
+        removePartial();
         m_failures << QStringLiteral("%1: %2").arg(m_currentName, tr("the new file can't be opened (%1)").arg(error));
         jobDone();
         return;
     }
     if (frames != job.frameCount) {
-        QFile::remove(m_currentPartial);
+        removePartial();
         m_failures << QStringLiteral("%1: %2").arg(m_currentName,
             tr("the new file has %1 frames, expected %2").arg(frames).arg(job.frameCount));
         jobDone();
         return;
     }
 
-    if (job.overwrite)
+    if (job.overwrite && !m_currentIsFolder)
         QFile::remove(m_currentDestination);
-    if (!QFile::rename(m_currentPartial, m_currentDestination)) {
-        QFile::remove(m_currentPartial);
+    moveIntoPlace(0);
+}
+
+void Exporter::moveIntoPlace(int attempt)
+{
+    const ExportJob &job = m_jobs[m_jobIndex - 1];
+    // Neither kind of rename replaces anything that has turned up under the name meanwhile.
+    const bool renamed = m_currentIsFolder ? QDir().rename(m_currentPartial, m_currentDestination)
+                                           : QFile::rename(m_currentPartial, m_currentDestination);
+    // Windows won't rename a folder while a virus scanner or the search index has a file in it open.
+    if (!renamed && m_currentIsFolder && attempt < 20 && !QFileInfo::exists(m_currentDestination)) {
+        QTimer::singleShot(250, this, [this, attempt] { moveIntoPlace(attempt + 1); });
+        return;
+    }
+    if (!renamed) {
+        removePartial();
         m_failures << QStringLiteral("%1: %2").arg(m_currentName, tr("couldn't rename the finished file"));
         jobDone();
         return;
@@ -202,6 +221,16 @@ void Exporter::onVerified(qint64 frames, const QString &error)
     m_saved << m_currentDestination;
     emit jobSucceeded(job, m_currentDestination);
     jobDone();
+}
+
+void Exporter::removePartial()
+{
+    if (!m_currentIsFolder)
+        QFile::remove(m_currentPartial);
+    else if (m_madeFolder)
+        QDir(m_currentPartial).removeRecursively();
+    else   // stopped before it could say so: only an empty one can be ours
+        QDir().rmdir(m_currentPartial);
 }
 
 void Exporter::jobDone()
@@ -280,7 +309,8 @@ QString Exporter::statusLine() const
 
 qint64 Exporter::expectedBytes(const QString &source, qint64 frames, qint64 sourceFrames)
 {
-    const qint64 size = QFileInfo(source).size();
+    const QFileInfo file(source);
+    const qint64 size = file.isDir() ? DngSequence::size(source) : file.size();
     return qint64(double(size) * double(frames) / double(qMax<qint64>(sourceFrames, 1)));
 }
 
@@ -314,21 +344,29 @@ QString Exporter::clock(double seconds)
                      : QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
-/// "name.braw" → "name 2.braw", "name 3.braw"… if taken.
-QString Exporter::freePath(const QString &path)
+/// "name.braw" → "name 2.braw", "name 3.braw"… if taken. A folder's name has no extension, only perhaps dots.
+QString Exporter::freePath(const QString &path, bool isFolder)
 {
     if (!QFileInfo::exists(path))
         return path;
     const QFileInfo info(path);
     for (int n = 2;; n++) {
-        const QString candidate = info.dir().filePath(QStringLiteral("%1 %2.%3").arg(info.completeBaseName()).arg(n).arg(info.suffix()));
+        const QString candidate = isFolder ? QStringLiteral("%1 %2").arg(path).arg(n)
+            : info.dir().filePath(QStringLiteral("%1 %2.%3").arg(info.completeBaseName()).arg(n).arg(info.suffix()));
         if (!QFileInfo::exists(candidate))
             return candidate;
     }
 }
 
-QString Exporter::partialPath(const QString &destination)
+QString Exporter::partialPath(const QString &destination, bool isFolder)
 {
+    if (isFolder) {
+        // One left by a crash isn't deleted: this export uses another name.
+        QString partial = destination + QStringLiteral(".partial");
+        for (int n = 2; QFileInfo::exists(partial); n++)
+            partial = QStringLiteral("%1 %2.partial").arg(destination).arg(n);
+        return partial;
+    }
     const QFileInfo info(destination);
     return info.dir().filePath(QStringLiteral("%1.partial.%2").arg(info.completeBaseName(), info.suffix()));
 }

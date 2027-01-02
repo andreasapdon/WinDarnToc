@@ -23,6 +23,7 @@ public:
     BrawClip(const BrawClip &) = delete;
     BrawClip &operator=(const BrawClip &) = delete;
 
+    ClipFormat format() const override { return ClipFormat::Braw; }
     QString path() const override { return m_path; }
     quint64 frameCount() const override { return m_frameCount; }
     float frameRate() const override { return m_frameRate; }

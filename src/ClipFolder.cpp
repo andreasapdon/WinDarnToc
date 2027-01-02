@@ -1,6 +1,7 @@
 #include "ClipFolder.h"
 
 #include "Clip.h"
+#include "cinemadng/DngSequence.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -27,13 +28,17 @@ bool ClipFolder::containing(const QString &path, ClipFolder *out)
     if (!folder.exists() || !folder.isReadable())
         return false;
     out->clips.clear();
+    // An export still being written, or left by a crash: "name.partial.braw", or a folder "name.partial".
+    const auto isPartial = [](const QString &name) { return name.endsWith(QLatin1String(".partial"), Qt::CaseInsensitive); };
     for (const QFileInfo &file : folder.entryInfoList(QDir::Files, QDir::NoSort)) {   // leaves out hidden files
-        if (Clip::canOpen(file.filePath())
+        if (Clip::canOpen(file.filePath()) && file.suffix().compare(QLatin1String("dng"), Qt::CaseInsensitive) != 0   // a frame, not a clip
             && !file.fileName().startsWith(QLatin1String("._"))   // what macOS leaves on exFAT cards
-            // An export still being written, or left by a crash.
-            && QFileInfo(file.completeBaseName()).suffix().compare(QLatin1String("partial"), Qt::CaseInsensitive) != 0)
+            && !isPartial(file.completeBaseName()))
             out->clips << file.absoluteFilePath();
     }
+    for (const QFileInfo &sub : folder.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort))
+        if (!isPartial(sub.fileName()) && DngSequence::isClip(sub.filePath()))
+            out->clips << sub.absoluteFilePath();
     std::sort(out->clips.begin(), out->clips.end(), [](const QString &a, const QString &b) { return isBefore(nameOf(a), nameOf(b)); });
     return true;
 }

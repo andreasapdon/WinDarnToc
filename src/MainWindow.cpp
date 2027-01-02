@@ -220,7 +220,7 @@ void MainWindow::buildUi()
     WrappingRow *top = nullptr;
     std::tie(m_topBar, top) = addBar();
     auto *openButton = new QPushButton(tr("Open…"), central);
-    openButton->setToolTip(tr("Open a .braw or ProRes .mov clip (Ctrl+O). You can also drag one onto the window."));
+    openButton->setToolTip(tr("Open a .braw, ProRes .mov or CinemaDNG clip (Ctrl+O). You can also drag one onto the window."));
     connect(openButton, &QPushButton::clicked, this, &MainWindow::presentOpenDialog);
     m_previousClipButton = makeTransportButton(QStyle::SP_ArrowLeft, tr("Open the previous clip in this folder (Ctrl+←)"));
     m_previousClipButton->setAccessibleName(tr("Previous Clip"));
@@ -248,7 +248,7 @@ void MainWindow::buildUi()
     top->addWidget(m_queueButton);
 
     m_preview = new PreviewWidget(central);
-    m_preview->setPlaceholder(tr("Open a Blackmagic RAW or ProRes clip (Ctrl+O), or drop one here."));
+    m_preview->setPlaceholder(tr("Open a Blackmagic RAW, ProRes or CinemaDNG clip (Ctrl+O), or drop one here."));
     layout->addWidget(m_preview, 1);
 
     m_timeline = new TimelineWidget(central);
@@ -393,11 +393,12 @@ void MainWindow::presentOpenDialog()
         openClip(path);
 }
 
-void MainWindow::openClip(const QString &path, std::function<void()> then,
+void MainWindow::openClip(const QString &given, std::function<void()> then,
                           std::function<void(const QString &)> onFailure, bool checkFileDate)
 {
     if (m_exporter->isRunning())
         return;
+    const QString path = Clip::clipPath(given);   // one frame stands for its CinemaDNG clip
     stopPlayback();
     const int generation = ++m_openGeneration;
     m_requestedPath = path;
@@ -569,7 +570,9 @@ void MainWindow::install(std::shared_ptr<Clip> clip, const QString &ratingKey)
     if (clip->hasSidecar())
         details << tr("sidecar");
     m_clipLabel->setClip(QFileInfo(clip->path()).fileName(), details.join(kSeparator));
-    if (clip->format() == ClipFormat::Braw)
+    if (clip->format() == ClipFormat::CinemaDng)
+        statusBar()->showMessage(tr("CinemaDNG · developed by DarnToc"));
+    else if (clip->format() == ClipFormat::Braw)
         statusBar()->showMessage(tr("Blackmagic RAW SDK %1 · %2 decode").arg(BrawClip::sdkVersion(), clip->pipelineName()));
     else
         statusBar()->showMessage(tr("ProRes · decoded with FFmpeg"));
@@ -964,7 +967,8 @@ void MainWindow::buildLookMenu()
             addChoice(tr("Rec.709"), {LookChoice::Kind::Rec709, {}});
         m_lookMenu->addSeparator();
         if (!m_clip->takesUserLUTs()) {
-            m_lookMenu->addAction(tr("Your own LUTs can't be used on ProRes RAW"))->setEnabled(false);
+            m_lookMenu->addAction(m_clip->format() == ClipFormat::CinemaDng ? tr("Your own LUTs can't be used on CinemaDNG")
+                                                                            : tr("Your own LUTs can't be used on ProRes RAW"))->setEnabled(false);
             m_lookMenu->addSeparator();
         } else if (!m_luts.names().isEmpty()) {
             m_lookMenu->addAction(plain(tr("Your LUTs, for %1 clips").arg(m_clip->footageType())))->setEnabled(false);
@@ -1537,16 +1541,18 @@ QString MainWindow::whiteBalanceText() const
     return parts.join(kSeparator);
 }
 
-/// The colour temperature a Blackmagic RAW clip was shot at, from its first frame. ProRes doesn't have one.
+/// The colour temperature a raw clip was shot at, from its first frame. ProRes doesn't have one.
 void MainWindow::readShotKelvin()
 {
-    if (m_clip->format() != ClipFormat::Braw)
+    if (m_clip->format() == ClipFormat::ProRes)
         return;
+    const QString key = m_clip->format() == ClipFormat::Braw ? QStringLiteral("processing_white_balance_kelvin")
+                                                             : QStringLiteral("white_balance_kelvin");
     std::shared_ptr<Clip> clip = m_clip;
     QPointer<MainWindow> self(this);
-    QThreadPool::globalInstance()->start([self, clip] {
-        clip->readFrameMetadata(0, [self, clip](QVariantMap map, bool) {
-            const float kelvin = map.value(QStringLiteral("processing_white_balance_kelvin")).toFloat();
+    QThreadPool::globalInstance()->start([self, clip, key] {
+        clip->readFrameMetadata(0, [self, clip, key](QVariantMap map, bool) {
+            const float kelvin = map.value(key).toFloat();
             QMetaObject::invokeMethod(qApp, [self, clip, kelvin] {
                 if (!self || self->m_clip != clip || kelvin <= 0)
                     return;
@@ -1952,12 +1958,16 @@ void MainWindow::presentExportDialog()
     if (!m_clip || m_exporter->isRunning())
         return;
     stopPlayback();
-    const QFileInfo source(m_clip->path());
-    const QString ext = m_clip->fileExtension();
-    const QString suggested = source.dir().filePath(QStringLiteral("%1_%2-%3.%4")
-                                                        .arg(source.completeBaseName()).arg(m_inFrame).arg(m_outFrame).arg(ext));
+    const ClipFormat format = m_clip->format();
+    const bool isFolder = format == ClipFormat::CinemaDng;
+    QString suggested = QFileInfo(m_clip->path()).dir().filePath(Clip::fileName(defaultLabel(m_inFrame, m_outFrame), format));
+    // A CinemaDNG trim becomes a new folder. It never replaces anything, so there's nothing to ask about.
+    // Given a folder that exists, the dialog would open it rather than suggest its name.
+    if (isFolder)
+        suggested = Exporter::freePath(suggested, true);
     const QString destination = QFileDialog::getSaveFileName(this, tr("Export Trimmed Clip"), suggested,
-        m_clip->format() == ClipFormat::ProRes ? tr("ProRes (*.mov)") : tr("Blackmagic RAW (*.braw)"));
+        isFolder ? tr("CinemaDNG folder (*)") : format == ClipFormat::ProRes ? tr("ProRes (*.mov)") : tr("Blackmagic RAW (*.braw)"),
+        nullptr, isFolder ? QFileDialog::DontConfirmOverwrite : QFileDialog::Options());
     if (destination.isEmpty())
         return;
 
@@ -2127,7 +2137,7 @@ void MainWindow::buildMenus()
         QMessageBox::about(this, tr("About DarnToc"),
             QStringLiteral("<h3>DarnToc %1</h3><p>%2</p><p>© 2026–2027 Andrew Rees</p><p><small>%3</small></p>").arg(
                 QApplication::applicationVersion(),
-                tr("Lossless trims for Blackmagic RAW and ProRes.").toHtmlEscaped(),
+                tr("Lossless trims for Blackmagic RAW, ProRes and CinemaDNG.").toHtmlEscaped(),
                 tr("This application uses the Blackmagic RAW SDK. Blackmagic RAW SDK and its API libraries © Blackmagic Design Pty. Ltd. "
                    "All rights reserved. Blackmagic Design, Blackmagic and Blackmagic RAW are trademarks of Blackmagic Design Pty. Ltd. "
                    "DarnToc is not made, endorsed or supported by Blackmagic Design.").toHtmlEscaped()
@@ -2197,7 +2207,13 @@ int MainWindow::pendingQueueCount() const
 
 QString MainWindow::defaultLabel(int in, int out) const
 {
-    const QString stem = m_clip ? QFileInfo(m_clip->path()).completeBaseName() : QStringLiteral("clip");
+    QString stem;
+    if (m_clip) {
+        const QFileInfo source(m_clip->path());
+        stem = m_clip->format() == ClipFormat::CinemaDng ? source.fileName() : source.completeBaseName();   // a folder's dots are its name
+    }
+    if (stem.isEmpty())   // or frames right at the top of a card
+        stem = QStringLiteral("clip");
     return QStringLiteral("%1_%2-%3").arg(stem).arg(in).arg(out);
 }
 
@@ -2252,7 +2268,7 @@ void MainWindow::renameQueueItem(const QUuid &id)
             continue;
         bool ok = false;
         const QString name = QInputDialog::getText(this, tr("Rename Range"),
-            tr("This becomes the exported file's name (.braw is added)."), QLineEdit::Normal, item.label, &ok);
+            tr("This becomes the exported clip's name."), QLineEdit::Normal, item.label, &ok);
         if (ok && !name.trimmed().isEmpty()) {
             item.label = name.trimmed();
             queueChanged();
@@ -2367,8 +2383,7 @@ void MainWindow::runQueueExport(const QList<QueueItem> &items, const QString &fo
         job.startFrame = item.inFrame;
         job.frameCount = item.frameCount();
         job.sourceFrameCount = item.sourceFrameCount;
-        job.destination = QDir(folder).filePath(safeFileName(item.label) + QLatin1Char('.')
-                                                + Clip::extensionFor(Clip::formatOf(item.sourcePath)));
+        job.destination = QDir(folder).filePath(Clip::fileName(safeFileName(item.label), Clip::formatOf(item.sourcePath)));
         job.overwrite = false;
         job.queueItemId = item.id;
         job.fileDate = FileDateFixes::date(item.sourcePath);

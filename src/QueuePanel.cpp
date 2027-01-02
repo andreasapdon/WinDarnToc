@@ -120,7 +120,7 @@ QWidget *QueuePanel::makeRow(const QueueItem &item, bool isCurrentClip)
     QFont bold = label->font();
     bold.setBold(true);
     label->setFont(bold);
-    label->setToolTip(tr("Output file name (.braw is added)"));
+    label->setToolTip(tr("The exported clip's name"));
     top->addWidget(status);
     top->addWidget(label, 1);
     v->addLayout(top);

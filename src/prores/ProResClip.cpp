@@ -91,17 +91,6 @@ bool isPcm(AVCodecID id)
     return desc && QByteArray(desc->name).startsWith("pcm_") && av_get_exact_bits_per_sample(id) > 0;
 }
 
-/// Maker and model as one name. Some apps already start the model with the maker ("Apple" +
-/// "Apple iPhone 17 Pro", "Blackmagic Design" + "Blackmagic Pocket…"); don't say it twice.
-QString cameraName(const QString &make, const QString &model)
-{
-    const QString maker = make.simplified(), name = model.simplified();
-    const auto firstWord = [](const QString &s) { return s.section(QLatin1Char(' '), 0, 0); };
-    if (!maker.isEmpty() && firstWord(maker).compare(firstWord(name), Qt::CaseInsensitive) == 0)
-        return name;
-    return QStringList{maker, name}.join(QLatin1Char(' ')).trimmed();
-}
-
 /// Degrees clockwise to rotate the decoded picture so it displays upright (iPhone portrait clips).
 int displayRotation(const AVStream *st)
 {

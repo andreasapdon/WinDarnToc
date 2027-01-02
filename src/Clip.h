@@ -1,7 +1,7 @@
 #pragma once
 
-// What DarnToc needs from an opened clip, whatever its format. BrawClip (Blackmagic RAW SDK) and
-// ProResClip (FFmpeg) both provide it. Port of the Mac Clip protocol.
+// What DarnToc needs from an opened clip, whatever its format. BrawClip (Blackmagic RAW SDK), ProResClip
+// (FFmpeg) and DngClip (our own) provide it. Port of the Mac Clip protocol.
 // Completion callbacks may run on any thread: hop to the GUI thread yourself.
 
 #include "LutCube.h"
@@ -33,25 +33,25 @@ struct AudioChunk
     std::vector<float> interleaved;   // frames * channels, -1…1
 };
 
-enum class ClipFormat { Braw, ProRes };
+enum class ClipFormat { Braw, ProRes, CinemaDng };
 
 class Clip
 {
 public:
     virtual ~Clip() = default;
 
-    /// Opens a clip with the reader for its format (.braw or .mov). Slow for big clips: call off the GUI thread.
+    /// Opens a clip with the reader for its format. Slow for big clips: call off the GUI thread.
     static std::shared_ptr<Clip> open(const QString &path, QString *error);
     static bool canOpen(const QString &path);
     static ClipFormat formatOf(const QString &path);
-    /// "braw" or "mov"
-    static QString extensionFor(ClipFormat format) { return format == ClipFormat::Braw ? QStringLiteral("braw") : QStringLiteral("mov"); }
+    /// What stands for the whole clip. A CinemaDNG clip is a folder, so for one of its frames it's that folder.
+    static QString clipPath(const QString &path);
+    /// A file name for a clip: "name.braw" or "name.mov", or only "name" for a CinemaDNG folder.
+    static QString fileName(const QString &name, ClipFormat format);
     /// File-dialog filter for clips DarnToc opens.
     static QString openFilter();
 
-    ClipFormat format() const { return formatOf(path()); }
-    QString fileExtension() const { return extensionFor(format()); }
-
+    virtual ClipFormat format() const = 0;
     virtual QString path() const = 0;
     virtual quint64 frameCount() const = 0;
     virtual float frameRate() const = 0;
@@ -101,6 +101,10 @@ public:
     virtual QString timecodeForFrame(quint64 frameIndex) const = 0;
     virtual void decodeFrame(quint64 frameIndex, PreviewScale scale,
                              std::function<void(QImage image, QString error)> completion) = 0;
+
+protected:
+    /// Maker and model as one name, without saying the maker twice.
+    static QString cameraName(const QString &make, const QString &model);
 
 private:
     std::atomic<float> m_previewExposure{0};
